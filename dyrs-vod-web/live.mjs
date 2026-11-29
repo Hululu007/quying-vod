@@ -385,13 +385,16 @@ export function buildLiveM3U(channels) {
 }
 
 export class LiveCollector {
-  constructor({ sources = DEFAULT_LIVE_SOURCES, fetchText, ttl = 21600000, disableLocal = false, loadLocalSources } = {}) {
+  constructor({ sources = DEFAULT_LIVE_SOURCES, fetchText, ttl = 86400000, disableLocal = false, loadLocalSources, loadPersisted, persist } = {}) {
     if (typeof fetchText !== 'function') throw new Error('fetchText is required');
     this.sources = sources;
     this.fetchText = fetchText;
     this.loadLocalSources = typeof loadLocalSources === 'function' ? loadLocalSources : readLocalLiveSources;
     this.ttl = Math.max(0, Number(ttl) || 0);
     this.disableLocal = disableLocal;
+    // 可选持久化：loadPersisted() 读库内快照，persist(snapshot) 采集成功后写库。
+    this.loadPersisted = typeof loadPersisted === 'function' ? loadPersisted : null;
+    this.persist = typeof persist === 'function' ? persist : null;
     this.snapshot = null;
     this.inflight = null;
     this.retryAfter = 0;
@@ -482,15 +485,36 @@ export class LiveCollector {
       if (now < this.retryAfter) return { ...this.snapshot, stale: true };
     }
     if (this.inflight) return this.inflight;
-    this.inflight = this.collect().then((snapshot) => {
-      this.snapshot = snapshot;
-      this.retryAfter = 0;
-      return snapshot;
-    }).catch((error) => {
-      this.retryAfter = Date.now() + 60000;
-      if (this.snapshot) return { ...this.snapshot, stale: true };
-      throw error;
-    }).finally(() => {
+    this.inflight = (async () => {
+      // 冷启动先读库内快照：TTL 内直接命中，过期也先留作兜底（采集失败时按 stale 返回）。
+      if (!this.snapshot && this.loadPersisted) {
+        try {
+          const persisted = await this.loadPersisted();
+          if (persisted && Array.isArray(persisted.channels) && persisted.channels.length) {
+            this.snapshot = persisted;
+            if (!force && this.ttl > 0 && Date.now() - Date.parse(persisted.updatedAt) < this.ttl) return persisted;
+          }
+        } catch (error) {
+          console.warn(`[quying] live snapshot load failed: ${String((error && error.message) || error)}`);
+        }
+      }
+      try {
+        const snapshot = await this.collect();
+        this.snapshot = snapshot;
+        this.retryAfter = 0;
+        if (this.persist) {
+          // 写库必须等待完成再返回：serverless 实例随时可能回收，吞错会导致快照永远落不了库。
+          await this.persist(snapshot).catch((error) => {
+            console.warn(`[quying] live snapshot persist failed: ${String((error && error.message) || error)}`);
+          });
+        }
+        return snapshot;
+      } catch (error) {
+        this.retryAfter = Date.now() + 60000;
+        if (this.snapshot) return { ...this.snapshot, stale: true };
+        throw error;
+      }
+    })().finally(() => {
       this.inflight = null;
     });
     return this.inflight;

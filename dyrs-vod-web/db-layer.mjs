@@ -19,6 +19,9 @@ function wrapCatalogSync(sqlite) {
     searchVods: (wd, page, withPlay) => sqlite.searchVods(wd, page, withPlay),
     channelVods: (rule) => sqlite.channelVods(rule),
     seedsInfo: (ids) => sqlite.seedsInfo(ids),
+    // 直播快照读写也要暴露：漏掉会让 persist 闭包静默跳过落库。
+    loadLiveSnapshot: () => sqlite.loadLiveSnapshot(),
+    saveLiveSnapshot: (snapshot) => sqlite.saveLiveSnapshot(snapshot),
     close: () => { try { sqlite.close(); } catch {} },
   };
 }

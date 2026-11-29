@@ -1,6 +1,6 @@
-// 趣影 VOD 聚合服务：适配 4K 站（HTML）与暴风站（MacCMS JSON API），
-// 输出统一的 TVBox / MacCMS 兼容接口。列表与详情来自上游公开页面，
-// 播放地址实时解析且不落库；海报按需走同源代理。
+// 趣影 VOD 聚合服务：主源魔都资源（mo-），回退源厂长资源 changzhang.tv（cz-），
+// 暴风站（MacCMS JSON）作元数据兜底。输出统一的 TVBox / MacCMS 兼容接口。
+// 列表与详情来自上游公开采集接口，播放地址实时解析且不落库；海报按需走同源代理。
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -69,17 +69,30 @@ const MODU_HOSTS = (ENV.MODU_UPSTREAM_HOST || 'https://caiji.moduapi.cc')
   .filter(Boolean);
 const MODU_ID_PREFIX = 'mo-';
 const MODU_ID_RE = /^mo-\d{1,10}$/;
-const ID_TOKEN = '(?:\\d{1,10}|4kcz-\\d{1,8}|mo-\\d{1,10})';
+const ID_TOKEN = '(?:\\d{1,10}|mo-\\d{1,10}|cz-\\d{1,8})';
 const ID_LIST_RE = new RegExp(`^(?:(?:${ID_TOKEN})|manual-[a-z0-9]{4,24})(?:,(?:(?:${ID_TOKEN})|manual-[a-z0-9]{4,24})){0,19}$`);
 const PLAY_ID_RE = new RegExp(`^(?:${ID_TOKEN})$`);
-const FOURKCZ_HOSTS = (ENV.FOURKCZ_UPSTREAM_HOST || 'https://www.4kcz.com,https://4kcz.com,https://czzy.top,https://cz4k.com')
+// 厂长资源 changzhang.tv：标准 MacCMS JSON 采集站，替代原 4K 站（4kcz.com HTML 适配器），
+// 作为魔都主源之后的回退源。直链 m3u8 位于 svip.czzyplay.com，无需播放页解析。
+// 逗号分隔 CZ_UPSTREAM_HOST 可覆盖（兼容旧变量 FOURKCZ_UPSTREAM_HOST）；cz- 前缀区分 id 空间。
+const CZ_HOSTS = (ENV.CZ_UPSTREAM_HOST || ENV.FOURKCZ_UPSTREAM_HOST || 'https://api.changzhang.tv')
   .split(',')
   .map((host) => host.trim().replace(/\/+$/, ''))
   .filter(Boolean);
-const FOURKCZ_CATEGORY_PATHS = {
-  '1': ['/movie_bt_series/dyy'],
-  '2': ['/movie_bt_series/guochanju', '/movie_bt_series/mj', '/movie_bt_series/hj', '/movie_bt_series/rj'],
-  '4': ['/movie_bt_view_cat/fjj'],
+const CZ_SITE = (ENV.CZ_SITE_HOST || 'https://changzhang.tv').replace(/\/+$/, '');
+const CZ_ID_RE = /^cz-\d{1,8}$/;
+function isCzId(id) { return CZ_ID_RE.test(String(id || '')); }
+function czRawId(id) { return String(id || '').replace(/^cz-/, ''); }
+// 我方一级分类 id → 厂长 MacCMS type_id（两者 1-5 恰好一一对应：电影/连续剧/综艺/动漫/短剧）。
+const CZ_HEADLINE_TYPES = { '1': 1, '2': 2, '3': 3, '4': 4, '5': 5, '7': 8 };
+// 厂长叶子 type_id → 我方一级分类 id，用于无分类筛选的列表行做客户端过滤归一。
+const CZ_LEAF_TO_HEADLINE = {
+  1: '1', 101: '1', 102: '1', 103: '1', 104: '1', 105: '1', 106: '1', 107: '1', 6: '1', 108: '1', 109: '1',
+  2: '2', 201: '2', 202: '2', 203: '2', 204: '2', 205: '2', 206: '2', 207: '2', 208: '2',
+  3: '3', 301: '3', 302: '3', 303: '3', 304: '3',
+  4: '4', 401: '4', 402: '4', 403: '4', 404: '4', 405: '4',
+  5: '5', 501: '5', 502: '5', 503: '5', 504: '5', 505: '5', 506: '5', 507: '5', 508: '5',
+  8: '7', 801: '7', 802: '7',
 };
 const PROVIDER_TYPES = {
   '1': { head: 20, children: [21, 22, 23, 24, 25, 26, 27, 28, 29, 50, 67] },
@@ -106,17 +119,6 @@ const TYPE_NAMES = {
   58: '短剧大全', 59: '重生民国', 60: '穿越年代', 61: '现代言情', 62: '反转爽文', 63: '女恋总裁', 64: '闪婚离婚', 65: '都市脑洞', 66: '古装仙侠', 68: 'AI漫剧',
   52: '预告片', 53: '体育赛事', 54: '足球', 55: '篮球', 56: '网球', 57: '斯诺克',
 };
-// 4K 列表卡片的分类标签（.furk）与清晰度标签（.qb）。默认「全部」列表按
-// 4K 站实际展示的分类标注，而不是把所有条目都归为电影。
-const FOURK_CARD_TYPES = {
-  '电影': 1, '1080P': 1, '720P': 1, '4K': 1, '高清': 1, '蓝光': 1,
-  '动作片': 21, '喜剧片': 22, '恐怖片': 23, '科幻片': 24, '爱情片': 25, '剧情片': 26, '战争片': 27, '纪录片': 28, '动画片': 50,
-  '国产剧': 31, '欧美剧': 32, '香港剧': 33, '港剧': 33, '韩国剧': 34, '韩剧': 34, '台湾剧': 35, '台剧': 35, '日本剧': 36, '日剧': 36, '海外剧': 37, '泰国剧': 38, '泰剧': 38,
-  '综艺': 3, '综艺片': 45, '大陆综艺': 46, '港台综艺': 47, '日韩综艺': 48, '欧美综艺': 49,
-  '动漫': 4, '动漫片': 39, '番剧': 41, '国产动漫': 40, '日韩动漫': 41, '欧美动漫': 42, '港台动漫': 43, '海外动漫': 44,
-  '短剧': 5, '短剧大全': 58,
-};
-const FOURK_QUALITY_LABELS = new Set(['1080P', '720P', '4K', '高清', '蓝光']);
 const PUBLIC_URL = (ENV.PUBLIC_URL || '').replace(/\/+$/, '');
 const UPSTREAM_TIMEOUT_MS = Number(ENV.UPSTREAM_TIMEOUT_MS) || 5000;
 const PAGE_SIZE = Math.max(10, Math.min(100, Number(ENV.VOD_PAGE_SIZE) || 40));
@@ -152,7 +154,8 @@ const TTL = {
 };
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const LIVE_FETCH_TIMEOUT_MS = Math.max(1000, Number(ENV.LIVE_FETCH_TIMEOUT_MS) || 20000);
-const LIVE_CACHE_TTL_MS = Math.max(0, Number(ENV.LIVE_CACHE_TTL_MS ?? '21600000') || 0);
+// 直播快照缓存 24 小时，并持久化到数据库：冷启动/跨实例直接读库，避免每次全量回源采集。
+const LIVE_CACHE_TTL_MS = Math.max(0, Number(ENV.LIVE_CACHE_TTL_MS ?? '86400000') || 0);
 // 冷启动保护：进程刚起来、快照还没采完时，首个请求最多同步等待这么久；
 // 超时就先回 collecting 占位，把采集留在后台继续，避免整套采集撞上网关 30s 超时变成 504。
 const LIVE_COLD_WAIT_MS = Math.max(0, Number(ENV.LIVE_COLD_WAIT_MS ?? '8000') || 0);
@@ -189,6 +192,7 @@ const IMAGE_HOST_RES = [
   /(^|\.)zbds\.top$/i,
   /(^|\.)gitee\.com$/i,
   /(^|\.)mdzypic\.com$/i,
+  /(^|\.)czzyplay\.com$/i,
 ];
 
 const MIME = {
@@ -300,8 +304,8 @@ function mapTypeId(tid) {
 
 const MEDIA_RE = /\.(m3u8|mp4|m4v|mpd)(?:[?#]|$)/i;
 
-// Keep only playable media groups; 4K episode pages are resolved on demand.
-function playableGroups(playUrl, allowEpisodePages = false) {
+// Keep only playable media groups (direct m3u8/mp4 links from MacCMS vod_play_url).
+function playableGroups(playUrl) {
   const groups = [];
   for (const raw of String(playUrl || '').split(/\${3,}/)) {
     const eps = [];
@@ -309,11 +313,7 @@ function playableGroups(playUrl, allowEpisodePages = false) {
       const idx = pair.indexOf('$');
       if (idx < 0) continue;
       const mediaUrl = pair.slice(idx + 1).trim();
-      let episodePage = false;
-      if (allowEpisodePages) {
-        try { episodePage = /^\/v_play\/[A-Za-z0-9_=-]+\.html$/.test(new URL(mediaUrl).pathname); } catch {}
-      }
-      if (!mediaUrl || (!MEDIA_RE.test(mediaUrl) && !episodePage)) continue;
+      if (!mediaUrl || !MEDIA_RE.test(mediaUrl)) continue;
       eps.push({ name: pair.slice(0, idx) || '播放', url: mediaUrl });
     }
     if (eps.length) groups.push(eps);
@@ -322,7 +322,7 @@ function playableGroups(playUrl, allowEpisodePages = false) {
 }
 
 function rewritePlay(vod, base) {
-  const groups = playableGroups(vod.vod_play_url, String(vod.vod_id || '').startsWith('4kcz-'));
+  const groups = playableGroups(vod.vod_play_url);
   if (!groups.length) return { from: '趣影一线', url: '' };
   const id = encodeURIComponent(String(vod.vod_id || ''));
   let seq = 0;
@@ -335,7 +335,7 @@ function rewritePlay(vod, base) {
   return { from, url: urls.join('$$$') };
 }
 
-// ---- 双源播放列表：暴风=趣影一线，4K=趣影二线 ----
+// ---- 双源播放列表：暴风条目对位厂长作趣影二线；魔都/厂长条目自身可播，不再跨源对位 ----
 const PAIR_TTL_MS = 1800000;
 const pairCache = new Map();
 
@@ -352,30 +352,25 @@ function firstGroupUrl(v, base) {
 }
 
 async function counterpartUrl(v, base) {
-  // 魔都条目本身就是可播的，跨源「第二线路」对暴风已无意义（暴风地址全站 404）。
-  if (MODU_ID_RE.test(String(v.vod_id || ''))) return '';
-  const isFourk = String(v.vod_id || '').startsWith('4kcz-');
+  // 魔都/厂长条目本身就是可播的，跨源「第二线路」对暴风已无意义（暴风地址全站 404）。
+  // 只有暴风条目需要对位厂长，给出一条可播的「趣影二线」。
+  const id = String(v.vod_id || '');
+  if (MODU_ID_RE.test(id) || isCzId(id)) return '';
   const name = String(v.vod_name || '').trim();
   const want = name.toLowerCase();
   if (!want) return '';
-  const key = `${isFourk ? 'f' : 'b'}:${want}:${v.vod_year || ''}`;
+  const key = `b:${want}:${v.vod_year || ''}`;
   const hit = pairCache.get(key);
   if (hit && Date.now() - hit.at < PAIR_TTL_MS) return hit.url;
   let url = '';
   const sameYear = (it) => !v.vod_year || !it.vod_year || String(it.vod_year) === String(v.vod_year);
   try {
-    if (!isFourk) {
-      const res = await withTimeout(fetchFourkSearch(name, 1), 8000);
-      const cand = (res.list || []).find((it) => String(it.vod_name || '').trim().toLowerCase() === want && sameYear(it));
-      if (cand) {
-        const rows = await withTimeout(fetchFourkDetail(String(cand.vod_id)), 8000);
-        const row = Array.isArray(rows) ? rows[0] : rows;
-        if (row) url = firstGroupUrl(row, base);
-      }
-    } else {
-      const data = await withTimeout(fetchBfzySearch(name, 1, true), 8000);
-      const cand = (data.list || []).find((it) => String(it.vod_name || '').trim().toLowerCase() === want && sameYear(it));
-      if (cand) url = firstGroupUrl(cand, base);
+    const res = await withTimeout(fetchCzSearch(name, 1, true), 8000);
+    const cand = (res.list || []).find((it) => String(it.vod_name || '').trim().toLowerCase() === want && sameYear(it));
+    if (cand) {
+      const rows = await withTimeout(fetchCzDetail(String(cand.vod_id)), 8000);
+      const row = rows && rows[0];
+      if (row) url = firstGroupUrl(row, base);
     }
   } catch {
     url = '';
@@ -386,11 +381,11 @@ async function counterpartUrl(v, base) {
 
 async function withPlaySources(v, base) {
   if (!v || typeof v !== 'object' || String(v.vod_id || '').startsWith('manual-')) return v;
-  const isFourk = String(v.vod_id || '').startsWith('4kcz-');
+  const isCz = isCzId(v.vod_id);
   const own = firstGroupUrl(v, base);
   const other = await counterpartUrl(v, base);
   const groups = [];
-  if (isFourk) {
+  if (isCz) {
     if (other) groups.push({ from: '趣影一线', url: other });
     if (own) groups.push({ from: '趣影二线', url: own });
   } else {
@@ -398,7 +393,7 @@ async function withPlaySources(v, base) {
     if (other) groups.push({ from: '趣影二线', url: other });
   }
   if (!groups.length) return v;
-  if (!other) groups[0].from = isFourk ? '趣影二线' : '趣影一线';
+  if (!other) groups[0].from = isCz ? '趣影二线' : '趣影一线';
   return { ...v, __play: { from: groups.map((g) => g.from).join('$$$'), url: groups.map((g) => g.url).join('$$$') } };
 }
 
@@ -579,6 +574,15 @@ const liveCollector = new LiveCollector({
   ttl: LIVE_CACHE_TTL_MS,
   disableLocal: ENV.LIVE_DISABLE_LOCAL === '1',
   loadLocalSources: loadLocalLiveSources,
+  // 快照落库：冷启动先读库（含过期快照，由 TTL 判断是否需重采），采集成功后写回。
+  loadPersisted: async () => {
+    if (!STORES.catalogStore || typeof STORES.catalogStore.loadLiveSnapshot !== 'function') return null;
+    return STORES.catalogStore.loadLiveSnapshot();
+  },
+  persist: async (snapshot) => {
+    if (!STORES.catalogStore || typeof STORES.catalogStore.saveLiveSnapshot !== 'function') return;
+    await STORES.catalogStore.saveLiveSnapshot(snapshot);
+  },
   fetchText: async (target) => {
     const origin = new URL(target).origin;
     if (hostCooling(origin)) throw new Error('直播源冷却中');
@@ -780,326 +784,133 @@ async function moduTypeSet(cat) {
   return [id];
 }
 
-const fourkCache = new Map();
+// ---- 厂长资源（changzhang.tv）MacCMS JSON 适配 ----
+// 与暴风/魔都同构，独立缓存与节流；vod_id 加 cz- 前缀避免与其他源 id 冲突。
+const czCache = new Map();
+const inflightCz = new Map();
 
-function fourkCacheGet(key) {
-  const hit = fourkCache.get(key);
+function czCacheGet(key) {
+  const hit = czCache.get(key);
   return hit && hit.expires > Date.now() ? hit.value : null;
 }
-
-function fourkCacheSet(key, ttl, value) {
+function czCacheSet(key, ttl, value) {
   if (ttl <= 0) return;
-  fourkCache.set(key, { expires: Date.now() + ttl, value });
-  if (fourkCache.size > 400) {
-    for (const [k, v] of fourkCache) if (v.expires <= Date.now()) fourkCache.delete(k);
+  czCache.set(key, { expires: Date.now() + ttl, value });
+  if (czCache.size > 400) {
+    for (const [k, v] of czCache) if (v.expires <= Date.now()) czCache.delete(k);
   }
 }
 
-function hostMatches(hostname, domain) {
-  const host = String(hostname || '').toLowerCase();
-  return host === domain || host.endsWith(`.${domain}`);
+async function czJson(params, ttl) {
+  const qs = buildQuery(params);
+  const cacheKey = `cz:${qs}`;
+  const cached = czCacheGet(cacheKey);
+  if (cached) return cached;
+  const running = inflightCz.get(cacheKey);
+  if (running) return running;
+  const task = (async () => {
+    let lastError = null;
+    for (const baseHost of CZ_HOSTS) {
+      if (hostCooling(baseHost)) continue;
+      await hostSlot(baseHost);
+      const r = await httpGetText(`${baseHost}/api.php/provide/vod/?${qs}`, {
+        headers: { 'User-Agent': UA, Accept: 'application/json,*/*', 'Accept-Encoding': 'identity', Referer: `${CZ_SITE}/` },
+        timeout: UPSTREAM_TIMEOUT_MS,
+      });
+      let data = null;
+      if (!r.error && r.status >= 200 && r.status < 300) {
+        try { data = JSON.parse(r.body.toString('utf8')); } catch {}
+      }
+      if (!data || typeof data !== 'object' || !Array.isArray(data.list)) {
+        lastError = upstreamFailure('cz provider unavailable');
+        coolHost(baseHost, UPSTREAM_COOLDOWN_MS);
+        continue;
+      }
+      czCacheSet(cacheKey, ttl, data);
+      return data;
+    }
+    throw lastError || new Error('all cz providers unavailable');
+  })();
+  inflightCz.set(cacheKey, task);
+  try { return await task; } finally { inflightCz.delete(cacheKey); }
 }
 
-function fourkSourceAllowed(url) {
-  return FOURKCZ_HOSTS.some((configured) => {
-    try {
-      const base = new URL(configured);
-      const names = [base.hostname, base.hostname.startsWith('www.') ? base.hostname.slice(4) : `www.${base.hostname}`];
-      return url.protocol === base.protocol && names.includes(url.hostname.toLowerCase());
-    } catch { return false; }
-  });
-}
-
-function fourkPlayerAllowed(url) {
-  if (fourkSourceAllowed(url)) return true;
-  return url.protocol === 'https:' && ['py1080p.com', '4kcz.com', 'czzy.top', 'cz4k.com']
-    .some((domain) => hostMatches(url.hostname, domain));
-}
-
-function fourkMediaAllowed(url) {
-  return url.protocol === 'https:' && ['bytetos.com', 'bytedtos.com', 'py1080p.com']
-    .some((domain) => hostMatches(url.hostname, domain));
-}
-
-function decodeHtml(value) {
-  const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-  return String(value || '').replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (_m, entity) => {
-    if (entity[0] !== '#') return entities[entity.toLowerCase()] || '';
-    const hex = entity[1].toLowerCase() === 'x';
-    const code = parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
-    return Number.isFinite(code) ? String.fromCodePoint(code) : '';
-  });
-}
-
-function htmlAttr(tag, name) {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = String(tag || '').match(new RegExp(`\\s${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
-  return match ? decodeHtml(match[1] ?? match[2] ?? match[3] ?? '') : '';
-}
-
-function htmlText(value) {
-  return decodeHtml(String(value || '').replace(/<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-}
-
-function cleanField(value) {
-  return htmlText(value).replace(/\$/g, '＄').replace(/#/g, '＃');
-}
-
-function assertFourkHtml(html) {
-  if (!/<html[\s>]/i.test(html)) throw upstreamFailure('4K provider returned non-html');
-  if (/访问已被拦截|站点已经被管理员停止运行|管理员停止运行|人机验证|验证码/.test(html)) {
-    throw upstreamFailure('4K provider unavailable', { blocked: true });
+// 厂长 vod_id 加 cz- 前缀；分类归一到我方一级 id，保持客户端按 headline 过滤可用。
+function normalizeCzRow(row, headlineId) {
+  if (!row || typeof row !== 'object') return null;
+  const out = { ...row };
+  out.vod_id = `cz-${row.vod_id}`;
+  const hid = String(headlineId || '')
+    || CZ_LEAF_TO_HEADLINE[String(row.type_id_1)]
+    || CZ_LEAF_TO_HEADLINE[String(row.type_id)]
+    || '';
+  if (hid) {
+    out.type_id = hid;
+    out.type_name = categoryName(hid) || row.type_name || '';
   }
+  return out;
 }
 
-async function fourkFetch(baseHost, path, deadline) {
-  const target = new URL(path, `${baseHost}/`);
-  if (!fourkSourceAllowed(target)) throw new Error('4K source url rejected');
-  const queued = Date.now();
-  await hostSlot(baseHost);
-  const effective = deadline ? deadline + (Date.now() - queued) : undefined;
-  const r = await httpGetText(target.toString(), {
-    headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,*/*', 'Accept-Encoding': 'identity', Referer: `${baseHost}/` },
-    deadline: effective,
-    followRedirects: true,
-    redirectAllowed: fourkSourceAllowed,
-    tls12: true,
-  });
-  const html = r.body ? r.body.toString('utf8') : '';
-  if (r.error || r.status < 200 || r.status >= 300) throw upstreamFailure('4K source request failed');
-  assertFourkHtml(html);
-  return html;
-}
-
-function parseFourkListing(html, baseHost, options = {}) {
-  assertFourkHtml(html);
-  const page = options.page || 1;
-  const typeId = options.typeId || '1';
-  const rows = [];
+async function fetchCzList({ pg, t }) {
+  const page = parsePage(pg);
+  const cid = String(t || '').trim();
+  const czType = cid ? CZ_HEADLINE_TYPES[cid] : null; // null = 全部分类
+  if (cid && !czType) throw new Error('cz category unsupported');
+  const pagesNeeded = Math.max(1, Math.ceil(PAGE_SIZE / UPSTREAM_PAGE_SIZE));
+  const upstreamStart = (page - 1) * pagesNeeded + 1;
   const seen = new Set();
-  for (const item of String(html).matchAll(/<li\b[^>]*>[\s\S]*?<\/li>/gi)) {
-    const block = item[0];
-    if (!/\bdytit\b/.test(block)) continue;
-    const heading = [...block.matchAll(/<h3\b[^>]*>[\s\S]*?<\/h3>/gi)]
-      .map((match) => match[0])
-      .find((tag) => /(?:^|\s)dytit(?:\s|$)/.test(htmlAttr(tag, 'class'))) || '';
-    let link = null;
-    let id = '';
-    let name = '';
-    for (const anchor of heading.matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/gi)) {
-      try {
-        const href = htmlAttr(anchor[0], 'href');
-        const match = new URL(href, `${baseHost}/`).pathname.match(/^\/movie\/(\d{1,8})\.html$/);
-        if (!match) continue;
-        link = anchor[0];
-        id = match[1];
-        name = htmlText(anchor[0]);
-        break;
-      } catch {}
-    }
-    if (!link || !id || seen.has(id)) continue;
-    seen.add(id);
-    const image = block.match(/<img\b[^>]*>/i)?.[0] || '';
-    const badge = block.match(/<[^>]*class=["'][^"']*\bjidi\b[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i)?.[1] || '';
-    const actor = block.match(/<[^>]*class=["'][^"']*\binzhuy\b[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i)?.[1] || '';
-    // 卡片上的分类/清晰度标签，与 4K 站列表展示保持一致。
-    const cardLabel = htmlText(block.match(/<span\b[^>]*class=["'][^"']*\b(?:furk|qb)\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)?.[1] || '');
-    const labelType = FOURK_CARD_TYPES[cardLabel] || '';
-    let pic = '';
-    try {
-      const src = htmlAttr(image, 'data-original') || htmlAttr(image, 'src');
-      if (src) pic = new URL(src, `${baseHost}/`).toString();
-    } catch {}
-    rows.push({
-      vod_id: `4kcz-${id}`,
-      vod_name: name,
-      vod_pic: pic,
-      vod_remarks: htmlText(badge),
-      vod_year: '',
-      vod_actor: htmlText(actor).split('：').slice(1).join('：').trim(),
-      type_id: labelType ? String(labelType) : typeId,
-      type_name: labelType
-        ? (FOURK_QUALITY_LABELS.has(cardLabel) ? categoryName(labelType) : cardLabel)
-        : categoryName(typeId),
-    });
-  }
-  if (!rows.length && !options.allowEmpty) throw new Error('4K listing structure changed');
-  if (!rows.length && options.allowEmpty && !/<main\b|\bmi_cont\b/.test(html)) throw new Error('4K search structure changed');
-  const currentPath = (options.path || '/movie_bt').replace(/\/page\/\d+\/?$/, '').replace(/\/$/, '');
-  const pages = [1];
-  for (const anchor of String(html).matchAll(/<a\b[^>]*>/gi)) {
-    try {
-      const pathname = new URL(htmlAttr(anchor[0], 'href'), `${baseHost}/`).pathname;
-      const match = pathname.match(new RegExp(`^${currentPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/page/(\\d+)/?$`));
-      if (match) pages.push(Number(match[1]));
-    } catch {}
-  }
-  const pagecount = Math.max(...pages);
-  const pageSize = Math.max(24, rows.length);
-  const total = page === pagecount ? (pagecount - 1) * pageSize + rows.length : pagecount * pageSize;
-  return { page, pagecount, total, list: rows };
-}
-
-function parseFourkDetail(html, baseHost, id) {
-  assertFourkHtml(html);
-  const heading = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || '';
-  const name = htmlText(heading);
-  if (!name) throw new Error('4K detail structure changed');
-  const info = {};
-  for (const item of String(html).matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)) {
-    const text = htmlText(item[1]);
-    const idx = text.indexOf('：');
-    if (idx > 0) info[text.slice(0, idx).trim()] = text.slice(idx + 1).trim();
-  }
-  const imageBlock = html.match(/<[^>]*class=["'][^"']*\bdyimg\b[^"']*["'][^>]*>[\s\S]*?<\/[^>]+>/i)?.[0] || '';
-  const image = imageBlock.match(/<img\b[^>]*>/i)?.[0] || '';
-  let pic = '';
-  try { if (image) pic = new URL(htmlAttr(image, 'src'), `${baseHost}/`).toString(); } catch {}
-  let plot = '';
-  for (const meta of String(html).matchAll(/<meta\b[^>]*>/gi)) {
-    const kind = htmlAttr(meta[0], 'property') || htmlAttr(meta[0], 'name');
-    if ((kind === 'og:description' || kind === 'description') && htmlAttr(meta[0], 'content')) {
-      plot = htmlAttr(meta[0], 'content');
-      break;
+  const list = [];
+  let upstreamPagecount = 1;
+  let total = 0;
+  for (let i = 0; i < pagesNeeded; i += 1) {
+    const params = { ac: 'list', pg: upstreamStart + i };
+    if (czType) params.t = czType;
+    const data = await czJson(params, TTL.list);
+    upstreamPagecount = Math.max(upstreamPagecount, Number(data.pagecount) || 1);
+    total += Number(data.total) || 0;
+    for (const item of (Array.isArray(data.list) ? data.list : [])) {
+      const key = String(item.vod_id || '');
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      list.push(normalizeCzRow(item, cid));
     }
   }
-  const episodes = [];
-  for (const anchor of String(html).matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/gi)) {
-    try {
-      const target = new URL(htmlAttr(anchor[0], 'href'), `${baseHost}/`);
-      if (!/^\/v_play\/[A-Za-z0-9_=-]+\.html$/.test(target.pathname)) continue;
-      episodes.push({ name: cleanField(anchor[0]) || '播放', url: target.toString() });
-    } catch {}
-  }
-  if (!episodes.length) throw new Error('4K detail has no episodes');
-  const kind = `${info['类型'] || ''} ${info['分类'] || ''}`;
-  const typeId = /综艺/.test(kind) ? '3' : /动漫|番剧/.test(kind) ? '4' : /短剧/.test(kind) ? '5' : /电视剧|国产剧|美剧|韩剧|日剧|欧美剧/.test(kind) || episodes.length > 1 ? '2' : '1';
+  if (!list.length) throw new Error('cz list empty');
   return {
-    vod_id: id,
-    vod_name: name,
-    type_id: typeId,
-    type_name: categoryName(typeId),
-    vod_pic: pic,
-    vod_year: info['年份'] || '',
-    vod_area: info['地区'] || '',
-    vod_lang: info['语言'] || '',
-    vod_actor: info['主演'] || '',
-    vod_director: info['导演'] || '',
-    vod_remarks: episodes[0].name,
-    vod_content: plot,
-    vod_play_from: '4kcz',
-    vod_play_url: episodes.map((ep) => `${ep.name}$${ep.url}`).join('#'),
+    page,
+    pagecount: Math.max(1, Math.floor(upstreamPagecount / pagesNeeded)),
+    total,
+    list: list.slice(0, PAGE_SIZE),
   };
 }
 
-const inflightFourk = new Map();
-
-async function withFourkHosts(key, ttl, operation) {
-  const cached = fourkCacheGet(key);
-  if (cached) return cached;
-  const running = inflightFourk.get(key);
-  if (running) return running;
-
-  const task = (async () => {
-    let lastError = null;
-    for (const baseHost of FOURKCZ_HOSTS) {
-      if (hostCooling(baseHost)) continue;
-      const deadline = Date.now() + UPSTREAM_TIMEOUT_MS;
-      try {
-        const value = await operation(baseHost, deadline);
-        fourkCacheSet(key, ttl, value);
-        return value;
-      } catch (error) {
-        lastError = error;
-        if (error && error.hostCool) {
-          coolHost(baseHost, error.blocked ? UPSTREAM_BLOCK_COOLDOWN_MS : UPSTREAM_COOLDOWN_MS);
-        }
-      }
-    }
-    throw lastError || new Error('all 4K providers unavailable');
-  })();
-
-  inflightFourk.set(key, task);
-  try {
-    return await task;
-  } finally {
-    inflightFourk.delete(key);
+// 厂长 ac=list 是精简行（缺年份/地区/演员/播放地址），批量补一次详情。
+async function hydrateCz(list) {
+  const ids = list.map((v) => czRawId(v.vod_id)).filter(Boolean).slice(0, PAGE_SIZE).join(',');
+  if (!ids) return;
+  const data = await czJson({ ac: 'detail', ids }, TTL.list).catch(() => null);
+  if (!data || !Array.isArray(data.list)) return;
+  const byId = new Map(data.list.map((v) => [String(v.vod_id), v]));
+  for (let i = 0; i < list.length; i += 1) {
+    const rawId = czRawId(list[i].vod_id);
+    const full = byId.get(rawId);
+    if (full) list[i] = { ...list[i], ...normalizeCzRow(full, String(list[i].type_id || '')) };
   }
 }
 
-async function fetchFourkList({ pg, t }) {
-  const page = parsePage(pg);
-  // t 已是 4K 支持的一级分类 id（'1'-'5'）；传入对象会导致分类路径查不到而误回退暴风源。
-  const cid = String(t || '').trim();
-  const paths = cid ? FOURKCZ_CATEGORY_PATHS[cid] : ['/movie_bt'];
-  if (!paths) throw new Error('4K category unsupported');
-  const pagesNeeded = Math.max(1, Math.ceil(PAGE_SIZE / UPSTREAM_PAGE_SIZE));
-  const upstreamStart = (page - 1) * pagesNeeded + 1;
-  return withFourkHosts(`list:${cid}:${page}:${PAGE_SIZE}`, TTL.list, async (baseHost, deadline) => {
-    const seen = new Set();
-    const list = [];
-    let totalPagecount = 1;
-    let totalAll = 0;
-    const jobs = [];
-    for (const basePath of paths) {
-      for (let i = 0; i < pagesNeeded; i += 1) {
-        const upPage = upstreamStart + i;
-        jobs.push({ upPage, path: upPage > 1 ? `${basePath}/page/${upPage}` : basePath });
-      }
-    }
-    // 4K 站是 HTML 页面，逐页串行时每页都要单独等往返；两页并行足以减半首屏等待。
-    const parsedPages = new Array(jobs.length).fill(null);
-    await runLimited(jobs, 2, async (job) => {
-      const index = jobs.indexOf(job);
-      try {
-        parsedPages[index] = parseFourkListing(
-          await fourkFetch(baseHost, job.path, deadline),
-          baseHost,
-          { page: job.upPage, path: job.path, typeId: cid || '1' },
-        );
-      } catch (e) {
-        console.warn(`[quying] 4K page ${job.path} failed: ${String(e && e.message || e)}`);
-      }
-    });
-    for (const parsed of parsedPages) {
-      if (!parsed) continue;
-      totalPagecount = Math.max(totalPagecount, parsed.pagecount || 1);
-      totalAll += Number(parsed.total) || 0;
-      for (const row of (Array.isArray(parsed.list) ? parsed.list : [])) {
-        if (seen.has(row.vod_id)) continue;
-        seen.add(row.vod_id);
-        if (cid) { row.type_id = cid; row.type_name = categoryName(cid); }
-        list.push(row);
-      }
-    }
-    // 全部页面都抓失败时向上抛出，交给镜像切换逻辑处理。
-    if (!list.length && jobs.length) throw new Error('4K list pages unavailable');
-    return {
-      page,
-      pagecount: Math.max(1, Math.floor(totalPagecount / pagesNeeded)),
-      total: Math.ceil(totalAll / paths.length) * paths.length,
-      list: list.slice(0, PAGE_SIZE),
-    };
-  });
+async function fetchCzDetail(ids) {
+  const raw = String(ids).split(',').map((s) => czRawId(s.trim())).filter(Boolean).join(',');
+  if (!raw) return [];
+  const data = await czJson({ ac: 'detail', ids: raw }, TTL.detail);
+  return (Array.isArray(data.list) ? data.list : []).map((r) => normalizeCzRow(r));
 }
 
-async function fetchFourkSearch(wd, pg) {
+async function fetchCzSearch(wd, pg, withPlay) {
   const page = parsePage(pg);
-  const path = `/search.php?searchword=${encodeURIComponent(wd)}&page=${page}`;
-  return withFourkHosts(`search:${wd}:${page}`, TTL.list, async (baseHost, deadline) => {
-    const html = await fourkFetch(baseHost, path, deadline);
-    return parseFourkListing(html, baseHost, { page, path: '/search.php', allowEmpty: true });
-  });
-}
-
-async function fetchFourkDetail(id) {
-  const match = /^4kcz-(\d{1,8})$/.exec(id);
-  if (!match) throw new Error('invalid 4K id');
-  return withFourkHosts(`detail:${id}`, TTL.detail, async (baseHost, deadline) => {
-    const html = await fourkFetch(baseHost, `/movie/${match[1]}.html`, deadline);
-    return parseFourkDetail(html, baseHost, id);
-  });
+  const data = await czJson({ ac: withPlay ? 'detail' : 'list', wd, pg: page }, TTL.list);
+  const list = (Array.isArray(data.list) ? data.list : []).map((r) => normalizeCzRow(r));
+  if (!withPlay) await hydrateCz(list);
+  return { page, pagecount: Number(data.pagecount) || 1, total: Number(data.total) || 0, list };
 }
 
 // 上游每个镜像都有排队间隔，串行叠加会让首屏多等好几秒；这里限定并发跑完一批请求。
@@ -1230,23 +1041,6 @@ async function hydrate(list) {
   }
 }
 
-async function hydrateFourk(list) {
-  let hydrated = 0;
-  const rows = [];
-  // One detail page at a time: the 4K mirrors rate-limit bursts.
-  for (const row of list) {
-    try {
-      const full = await fetchFourkDetail(String(row.vod_id));
-      hydrated += 1;
-      rows.push({ ...row, ...full });
-    } catch {
-      rows.push(row);
-    }
-  }
-  if (list.length && !hydrated) throw new Error('4K details unavailable');
-  return rows;
-}
-
 async function fetchListLive({ pg, t, year, withPlay }) {
   // 主源先行：魔都播放地址可用，分类按中文名映射，支持一级分类和原始子分类。
   try {
@@ -1254,18 +1048,17 @@ async function fetchListLive({ pg, t, year, withPlay }) {
     if (data && Array.isArray(data.list) && data.list.length) return data;
   } catch {}
   const cat = categoryParam(t);
-  // Raw MacCMS type_ids (sub-categories like 21=动作片) must go to bfzy,
-  // because 4K only supports headline categories and cannot filter by sub-type.
+  // 原始 MacCMS 子分类（如 21=动作片）与年份筛选走暴风兜底：
+  // 厂长虽有子分类，但其 type_id 体系与我方不同，为避免映射歧义保持与原版一致的行为。
   if (cat && cat.kind === 'raw') return fetchBfzyList({ pg, t, year, withPlay });
-  // Determine the headline id for 4K path lookup.
   const headlineId = cat
     ? (cat.kind === 'headline' ? cat.value : cat.headline)
     : '';
-  const canUse4k = !year && (!headlineId || FOURKCZ_CATEGORY_PATHS[headlineId]);
-  if (canUse4k) {
+  const canUseCz = !year && (!headlineId || CZ_HEADLINE_TYPES[headlineId]);
+  if (canUseCz) {
     try {
-      const data = await fetchFourkList({ pg, t: headlineId });
-      if (withPlay) data.list = await hydrateFourk(data.list);
+      const data = await fetchCzList({ pg, t: headlineId });
+      await hydrateCz(data.list); // ac=list 是精简行，补全年份/地区/演员/播放地址
       return data;
     } catch {}
   }
@@ -1280,9 +1073,9 @@ async function fetchBfzyDetail(ids) {
 async function fetchDetailLive(ids) {
   const idList = String(ids).split(',');
   const bfzyIds = [...new Set(idList.filter((id) => /^\d{1,10}$/.test(id)))];
-  const fourkIds = [...new Set(idList.filter((id) => /^4kcz-\d{1,8}$/.test(id)))];
+  const czIds = [...new Set(idList.filter((id) => isCzId(id)))];
   const moduIds = [...new Set(idList.filter((id) => MODU_ID_RE.test(id)))];
-  if (bfzyIds.length + fourkIds.length + moduIds.length !== idList.length) throw new Error('invalid vod id');
+  if (bfzyIds.length + czIds.length + moduIds.length !== idList.length) throw new Error('invalid vod id');
   const byId = new Map();
   const tasks = [];
   if (moduIds.length) {
@@ -1295,8 +1088,10 @@ async function fetchDetailLive(ids) {
       for (const row of rows) byId.set(String(row.vod_id), row);
     }));
   }
-  for (const id of fourkIds) {
-    tasks.push(fetchFourkDetail(id).then((row) => byId.set(id, row)));
+  if (czIds.length) {
+    tasks.push(fetchCzDetail(czIds.join(',')).then((rows) => {
+      for (const row of rows) byId.set(String(row.vod_id), row);
+    }));
   }
   await Promise.all(tasks);
   return idList.map((id) => byId.get(id)).filter(Boolean);
@@ -1320,9 +1115,7 @@ async function fetchSearchLive(wd, pg, withPlay) {
     if (data && Array.isArray(data.list) && data.list.length) return data;
   } catch {}
   try {
-    const data = await fetchFourkSearch(wd, pg);
-    if (withPlay) data.list = await hydrateFourk(data.list);
-    return data;
+    return await fetchCzSearch(wd, pg, withPlay);
   } catch {}
   return fetchBfzySearch(wd, pg, withPlay);
 }
@@ -2067,8 +1860,8 @@ async function detailForPlay(id) {
   const key = `detail:${id}`;
   // 数据库里的详情存的是对外 /play.m3u8 链接，拿不到真实媒体地址，
   // 播放解析仍回采集源；结果按 PLAY_URL_CACHE_TTL（30 分钟）留在实例内、边缘缓存 1 小时。
-  const row = /^4kcz-\d{1,8}$/.test(id)
-    ? await fetchFourkDetail(id)
+  const row = isCzId(id)
+    ? (await fetchCzDetail(id))[0] || null
     : MODU_ID_RE.test(id)
       ? (await fetchModuDetail([id])).find((item) => String(item.vod_id) === String(id)) || null
       : (await fetchBfzyDetail(id)).find((item) => String(item.vod_id) === String(id)) || null;
@@ -2087,88 +1880,6 @@ function titleKey(value) {
     .replace(/[\s:：·,，.。!！?？'’"“”()（）\-_/\\|【】\[\]{}]+/g, '');
 }
 
-function normalizedEpisode(value) {
-  return normalizedTitle(value).toLowerCase();
-}
-
-function episodeNumber(value) {
-  const text = normalizedTitle(value);
-  const match = text.match(/第\s*0*(\d+)\s*集/i) || text.match(/\bE?P\s*0*(\d+)\b/i);
-  return match ? Number(match[1]) : null;
-}
-
-async function bfzyTitleCandidates(row) {
-  const title = normalizedTitle(row && row.vod_name);
-  if (!title) return [];
-  const data = await upstreamJson({ ac: 'detail', wd: title }, 0);
-  const seen = new Set();
-  const titled = (Array.isArray(data.list) ? data.list : []).filter((candidate) => {
-    const id = String(candidate.vod_id || '');
-    if (!/^\d{1,10}$/.test(id) || seen.has(id) || normalizedTitle(candidate.vod_name) !== title) return false;
-    seen.add(id);
-    return true;
-  });
-  const sourceYear = String(row.vod_year || '').trim();
-  if (!sourceYear) return titled.length === 1 ? titled : [];
-  return titled.filter((candidate) => {
-    const year = String(candidate.vod_year || '').trim();
-    return year ? year === sourceYear : titled.length === 1;
-  });
-}
-
-function mapBfzyEpisode(sourceRow, sourceEpisodes, sourceEp, sourceSeq, candidate) {
-  const episodes = playableGroups(candidate.vod_play_url).flat();
-  if (!episodes.length) return null;
-  const bothMovies = mapTypeId(sourceRow.type_id) === '1' && mapTypeId(candidate.type_id) === '1';
-  if (bothMovies && (sourceEpisodes.length !== 1 || episodes.length !== 1 || sourceSeq !== 0)) return null;
-  let matches = episodes.filter((ep) => normalizedEpisode(ep.name) === normalizedEpisode(sourceEp.name));
-  if (!matches.length) {
-    const number = episodeNumber(sourceEp.name);
-    if (number !== null) matches = episodes.filter((ep) => episodeNumber(ep.name) === number);
-  }
-  return matches.length === 1 ? matches[0] : null;
-}
-
-async function resolveBfzyFallback(row, sourceEpisodes, sourceEp, sourceSeq) {
-  const candidates = await bfzyTitleCandidates(row);
-  const matches = [];
-  for (const candidate of candidates) {
-    const ep = mapBfzyEpisode(row, sourceEpisodes, sourceEp, sourceSeq, candidate);
-    if (ep) matches.push(ep);
-  }
-  if (matches.length !== 1) throw new Error('no unambiguous bfzy fallback');
-  return new URL(matches[0].url);
-}
-
-async function resolveFourkMedia(ep) {
-  let episodePath;
-  try { episodePath = new URL(ep.url).pathname; } catch { throw new Error('bad 4K episode url'); }
-  if (!/^\/v_play\/[A-Za-z0-9_=-]+\.html$/.test(episodePath)) throw new Error('bad 4K episode path');
-  return withFourkHosts(`play:${episodePath}`, 0, async (baseHost, deadline) => {
-    const html = await fourkFetch(baseHost, episodePath, deadline);
-    const iframe = [...String(html).matchAll(/<iframe\b[^>]*>/gi)]
-      .map((match) => match[0])
-      .find((tag) => /(?:^|\s)viframe(?:\s|$)/.test(htmlAttr(tag, 'class')) && htmlAttr(tag, 'src'));
-    if (!iframe) throw new Error('4K player unavailable');
-    const player = new URL(htmlAttr(iframe, 'src'), `${baseHost}/`);
-    if (!fourkPlayerAllowed(player)) throw new Error('4K player rejected');
-    const response = await httpGetText(player.toString(), {
-      headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,*/*', 'Accept-Encoding': 'identity', Referer: `${baseHost}/` },
-      deadline,
-      followRedirects: true,
-      redirectAllowed: fourkPlayerAllowed,
-    });
-    const playerHtml = response.body ? response.body.toString('utf8') : '';
-    if (response.error || response.status < 200 || response.status >= 300) throw new Error('4K player request failed');
-    const match = playerHtml.match(/\b(?:const|let|var)\s+mysvg\s*=\s*(['"])(https?:\/\/.*?)\1\s*;/)
-      || playerHtml.match(/\bart\.url\s*=\s*(['"])(https?:\/\/.*?)\1\s*;/);
-    if (!match) throw new Error('4K media unavailable');
-    const media = new URL(match[2]);
-    if (!fourkMediaAllowed(media)) throw new Error('4K media rejected');
-    return media;
-  });
-}
-
 // 播放地址短时内存缓存：同一集 5 分钟内复用已解析结果，避免重复回源采集（不入库，符合短期有效约束）。
 const PLAY_URL_CACHE = new Map();
 const PLAY_URL_CACHE_TTL = 30 * 60 * 1000;
@@ -2184,24 +1895,15 @@ async function resolvePlayback(id, seq, refresh = false) {
   }
   const task = (async () => {
     const row = await detailForPlay(id);
-    const isFourk = id.startsWith('4kcz-');
-    const episodes = row ? playableGroups(row.vod_play_url, isFourk).flat() : [];
+    // 魔都/厂长/暴风均为直链媒体（m3u8），无需回放页 HTML 解析。
+    const episodes = row ? playableGroups(row.vod_play_url).flat() : [];
     const ep = episodes[seq];
     if (!ep) {
       const error = new Error('episode not found');
       error.status = 404;
       throw error;
     }
-    let media;
-    if (!isFourk) {
-      media = new URL(ep.url);
-    } else {
-      try {
-        media = await resolveFourkMedia(ep);
-      } catch {
-        media = await resolveBfzyFallback(row, episodes, ep, seq);
-      }
-    }
+    const media = new URL(ep.url);
     const value = { media, name: ep.name };
     PLAY_URL_CACHE.set(key, { value, ts: Date.now() });
     if (PLAY_URL_CACHE.size > 2000) {
@@ -3150,7 +2852,7 @@ async function handleRequest(req, res) {
       if (ch.kind === 'guess') {
         let body = {};
         if (req.method === 'POST') { try { body = await readJsonBody(req); } catch { body = {}; } }
-        const idRe = /^(?:\d{1,10}|4kcz-\d{1,8})$/;
+        const idRe = /^(?:\d{1,10}|mo-\d{1,10}|cz-\d{1,8})$/;
         const seeds = (Array.isArray(body.seeds) ? body.seeds : []).filter((s) => typeof s === 'string' && idRe.test(s)).slice(0, 5);
         const exclude = (Array.isArray(body.exclude) ? body.exclude : []).filter((s) => typeof s === 'string' && idRe.test(s)).slice(0, 20);
         const personalized = seeds.length ? await fetchGuessPool(seeds, exclude) : null;

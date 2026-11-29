@@ -182,6 +182,12 @@ const SCHEMA = [
      updated_at BIGINT NOT NULL,
      payload TEXT NOT NULL
    )`,
+  // 直播快照：单行 id=1 整包保存（频道+分组+源状态），冷启动/跨实例直接读库。
+  `CREATE TABLE IF NOT EXISTS live_snapshots (
+     id SMALLINT PRIMARY KEY,
+     updated_at BIGINT NOT NULL,
+     payload_json TEXT NOT NULL
+   )`,
 ];
 
 function connectionUrl(env = process.env) {
@@ -420,6 +426,21 @@ export class PgCatalogStore {
       stale,
       value: { page: query.page, pagecount: query.pagecount, total: query.total, list },
     };
+  }
+
+  async loadLiveSnapshot() {
+    const rows = await this._q('SELECT payload_json FROM live_snapshots WHERE id = 1');
+    if (!rows.length) return null;
+    try { return JSON.parse(rows[0].payload_json); } catch { return null; }
+  }
+
+  async saveLiveSnapshot(snapshot) {
+    const updatedAt = Date.parse(snapshot && snapshot.updatedAt) || Date.now();
+    await this._q(
+      `INSERT INTO live_snapshots (id, updated_at, payload_json) VALUES (1, $1, $2)
+       ON CONFLICT (id) DO UPDATE SET updated_at = EXCLUDED.updated_at, payload_json = EXCLUDED.payload_json`,
+      [updatedAt, JSON.stringify(snapshot)],
+    );
   }
 
   async searchVods(wd, page = 1, withPlay = false) {

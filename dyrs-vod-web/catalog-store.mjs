@@ -84,6 +84,11 @@ export class CatalogStore {
         fetched_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS live_snapshots (
+        id INTEGER PRIMARY KEY,
+        updated_at INTEGER NOT NULL,
+        payload_json TEXT NOT NULL
+      );
     `);
     this.getVodStatement = this.db.prepare('SELECT * FROM vods WHERE vod_id = ?');
     this.getQueryStatement = this.db.prepare('SELECT * FROM queries WHERE query_key = ?');
@@ -200,6 +205,19 @@ export class CatalogStore {
 
   saveQuery(key, value, ttl) {
     this.saveTransaction(key, value, ttl, Date.now());
+  }
+
+  loadLiveSnapshot() {
+    const row = this.db.prepare('SELECT payload_json FROM live_snapshots WHERE id = 1').get();
+    if (!row) return null;
+    try { return JSON.parse(row.payload_json); } catch { return null; }
+  }
+
+  saveLiveSnapshot(snapshot) {
+    const updatedAt = Date.parse(snapshot && snapshot.updatedAt) || Date.now();
+    this.db.prepare(`INSERT INTO live_snapshots (id, updated_at, payload_json) VALUES (1, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, payload_json = excluded.payload_json`)
+      .run(updatedAt, JSON.stringify(snapshot));
   }
 
   searchVods(wd, page = 1, withPlay = false) {

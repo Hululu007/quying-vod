@@ -178,6 +178,48 @@ test('缓存内不重复采集，强制刷新会重新拉取', async () => {
   assert.equal(calls, 2);
 });
 
+test('直播快照持久化：冷启动复用库内快照，采集后写回', async () => {
+  const persistedSnapshot = {
+    updatedAt: new Date().toISOString(),
+    channels: [{ name: 'CCTV1', group: '央视', lines: [{ url: 'https://a.example/1.m3u8' }] }],
+    groups: [{ id: '央视', name: '央视', count: 1 }],
+    sources: [],
+  };
+  let calls = 0;
+  let saved = null;
+  const fetchText = async () => {
+    calls += 1;
+    return '#EXTM3U\n#EXTINF:-1,测试频道\nhttps://live.example/test.m3u8\n';
+  };
+  // 库内有 TTL 内快照：直接命中，不采集、不写库。
+  const warm = new live.LiveCollector({
+    sources: [{ name: '源', url: 'https://good.example/list.m3u' }],
+    ttl: 3600000,
+    disableLocal: true,
+    fetchText,
+    loadPersisted: async () => persistedSnapshot,
+    persist: async (snapshot) => { saved = snapshot; },
+  });
+  const hit = await warm.getSnapshot();
+  assert.equal(hit.channels[0].name, 'CCTV1');
+  assert.equal(calls, 0);
+  assert.equal(saved, null);
+
+  // 库内无快照：采集成功后写回数据库。
+  const cold = new live.LiveCollector({
+    sources: [{ name: '源', url: 'https://good.example/list.m3u' }],
+    ttl: 3600000,
+    disableLocal: true,
+    fetchText,
+    loadPersisted: async () => null,
+    persist: async (snapshot) => { saved = snapshot; },
+  });
+  const fresh = await cold.getSnapshot();
+  assert.equal(fresh.channels.length, 1);
+  assert.equal(calls, 1);
+  assert.ok(saved && Array.isArray(saved.channels) && saved.channels.length === 1);
+});
+
 test('生成合并 M3U 时保留同名的多条线路', () => {
   assert.equal(typeof live.buildLiveM3U, 'function');
   const channels = live.mergeLiveChannels([
