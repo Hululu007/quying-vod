@@ -150,7 +150,7 @@ export class CatalogStore {
     const name = text(payload.vod_name);
     this.saveVodStatement.run({
       vod_id: id,
-      source: id.startsWith('4kcz-') ? '4kcz' : 'bfzy',
+      source: /^(?:cz|4kcz)-/.test(id) ? 'cz' : 'bfzy',
       name,
       name_key: nameKey(name),
       type_id: text(payload.type_id),

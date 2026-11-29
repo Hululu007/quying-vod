@@ -1,4 +1,4 @@
-// 趣影 VOD 聚合服务：主源魔都资源（mo-），回退源厂长资源 changzhang.tv（cz-），
+// 趣影 VOD 聚合服务：主源厂长资源 changzhang.tv（cz-），
 // 暴风站（MacCMS JSON）作元数据兜底。输出统一的 TVBox / MacCMS 兼容接口。
 // 列表与详情来自上游公开采集接口，播放地址实时解析且不落库；海报按需走同源代理。
 import path from 'node:path';
@@ -60,20 +60,13 @@ const UPSTREAM_HOSTS = (ENV.VOD_UPSTREAM_HOST || 'https://bfzy1.tv,https://bfzy2
   .split(',')
   .map((host) => host.trim().replace(/\/+$/, ''))
   .filter(Boolean);
-// 主采集源：魔都资源（MacCMS JSON）。暴风站 bfzy1~5 自 2026-11 起全量播放地址失效
-// （vod_play_url 里的 CDN 全部 404），只保留作元数据兜底。魔都实测 m3u8 可播。
-// 逗号分隔 MODU_UPSTREAM_HOST 可覆盖；mo- 前缀用于区分暴风数字 id 空间。
-const MODU_HOSTS = (ENV.MODU_UPSTREAM_HOST || 'https://caiji.moduapi.cc')
-  .split(',')
-  .map((host) => host.trim().replace(/\/+$/, ''))
-  .filter(Boolean);
-const MODU_ID_PREFIX = 'mo-';
-const MODU_ID_RE = /^mo-\d{1,10}$/;
-const ID_TOKEN = '(?:\\d{1,10}|mo-\\d{1,10}|cz-\\d{1,8})';
+// 采集源两个：厂长资源 changzhang.tv（主源，MacCMS JSON，直链 m3u8 可播）与暴风 bfzy1~5
+// （元数据兜底：自 2026-11 起 vod_play_url 的 CDN 全站 404，不再提供可播地址）。
+const ID_TOKEN = '(?:\\d{1,10}|cz-\\d{1,8})';
 const ID_LIST_RE = new RegExp(`^(?:(?:${ID_TOKEN})|manual-[a-z0-9]{4,24})(?:,(?:(?:${ID_TOKEN})|manual-[a-z0-9]{4,24})){0,19}$`);
 const PLAY_ID_RE = new RegExp(`^(?:${ID_TOKEN})$`);
-// 厂长资源 changzhang.tv：标准 MacCMS JSON 采集站，替代原 4K 站（4kcz.com HTML 适配器），
-// 作为魔都主源之后的回退源。直链 m3u8 位于 svip.czzyplay.com，无需播放页解析。
+// 厂长资源 changzhang.tv：标准 MacCMS JSON 采集站，本服务的主采集源（替代原 4K 站）。
+// 直链 m3u8 位于 svip.czzyplay.com，无需播放页解析。
 // 逗号分隔 CZ_UPSTREAM_HOST 可覆盖（兼容旧变量 FOURKCZ_UPSTREAM_HOST）；cz- 前缀区分 id 空间。
 const CZ_HOSTS = (ENV.CZ_UPSTREAM_HOST || ENV.FOURKCZ_UPSTREAM_HOST || 'https://api.changzhang.tv')
   .split(',')
@@ -146,7 +139,7 @@ const IMAGE_PROXY_ENABLED = ENV.DISABLE_IMAGE_PROXY !== '1';
 const PIC_KEYS = new Set(['vod_pic', 'vod_pic_slide', 'vod_pic_thumb']);
 const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
 const TTL = {
-  // 采集结果落库更久：列表 60 分钟、详情 12 小时。上游魔都的剧集与地址都很稳定，
+  // 采集结果落库更久：列表 60 分钟、详情 12 小时。厂长上游的剧集与地址都很稳定，
   // 前端刷新不必每次回源；优先用 UPSTREAM_*_TTL_MS 覆盖。
   list: Math.max(60000, Number(ENV.UPSTREAM_LIST_TTL_MS) || 3600000),
   detail: Math.max(60000, Number(ENV.UPSTREAM_DETAIL_TTL_MS) || 43200000),
@@ -191,7 +184,6 @@ const IMAGE_HOST_RES = [
   /(^|\.)tupian\.click$/i,
   /(^|\.)zbds\.top$/i,
   /(^|\.)gitee\.com$/i,
-  /(^|\.)mdzypic\.com$/i,
   /(^|\.)czzyplay\.com$/i,
 ];
 
@@ -335,7 +327,7 @@ function rewritePlay(vod, base) {
   return { from, url: urls.join('$$$') };
 }
 
-// ---- 双源播放列表：暴风条目对位厂长作趣影二线；魔都/厂长条目自身可播，不再跨源对位 ----
+// ---- 双源播放列表：暴风条目对位厂长作趣影二线；厂长条目自身可播，不再跨源对位 ----
 const PAIR_TTL_MS = 1800000;
 const pairCache = new Map();
 
@@ -352,10 +344,10 @@ function firstGroupUrl(v, base) {
 }
 
 async function counterpartUrl(v, base) {
-  // 魔都/厂长条目本身就是可播的，跨源「第二线路」对暴风已无意义（暴风地址全站 404）。
+  // 厂长条目本身就是可播的，跨源「第二线路」对暴风已无意义（暴风地址全站 404）。
   // 只有暴风条目需要对位厂长，给出一条可播的「趣影二线」。
   const id = String(v.vod_id || '');
-  if (MODU_ID_RE.test(id) || isCzId(id)) return '';
+  if (isCzId(id)) return '';
   const name = String(v.vod_name || '').trim();
   const want = name.toLowerCase();
   if (!want) return '';
@@ -381,19 +373,14 @@ async function counterpartUrl(v, base) {
 
 async function withPlaySources(v, base) {
   if (!v || typeof v !== 'object' || String(v.vod_id || '').startsWith('manual-')) return v;
-  const isCz = isCzId(v.vod_id);
   const own = firstGroupUrl(v, base);
   const other = await counterpartUrl(v, base);
   const groups = [];
-  if (isCz) {
-    if (other) groups.push({ from: '趣影一线', url: other });
-    if (own) groups.push({ from: '趣影二线', url: own });
-  } else {
-    if (own) groups.push({ from: '趣影一线', url: own });
-    if (other) groups.push({ from: '趣影二线', url: other });
-  }
+  // 自身的线路为「趣影一线」，跨源对位到的厂长线路为「趣影二线」。
+  if (own) groups.push({ from: '趣影一线', url: own });
+  if (other) groups.push({ from: '趣影二线', url: other });
   if (!groups.length) return v;
-  if (!other) groups[0].from = isCz ? '趣影二线' : '趣影一线';
+  if (!other) groups[0].from = '趣影一线';
   return { ...v, __play: { from: groups.map((g) => g.from).join('$$$'), url: groups.map((g) => g.url).join('$$$') } };
 }
 
@@ -671,121 +658,8 @@ async function upstreamJson(params, ttl) {
   }
 }
 
-// 魔都资源（主源）的 JSON 抓取，结构与暴风一致，独立缓存键避免串味。
-async function moduJson(params, ttl) {
-  const qs = buildQuery(params);
-  const cacheKey = `modu:${qs}`;
-  const now = Date.now();
-  const hit = jsonCache.get(cacheKey);
-  if (hit && hit.expires > now) return hit.value;
-  const running = inflightJson.get(cacheKey);
-  if (running) return running;
-
-  const task = (async () => {
-    let lastError = null;
-    for (const baseHost of MODU_HOSTS) {
-      if (hostCooling(baseHost)) continue;
-      await hostSlot(baseHost);
-      const r = await httpGetText(`${baseHost}/api.php/provide/vod/?${qs}`, {
-        headers: { 'User-Agent': UA, Accept: 'application/json,*/*', 'Accept-Encoding': 'identity', Referer: `${baseHost}/` },
-        timeout: UPSTREAM_TIMEOUT_MS,
-      });
-      let data = null;
-      if (!r.error && r.status >= 200 && r.status < 300) {
-        try { data = JSON.parse(r.body.toString('utf8')); } catch {}
-      }
-      if (!data || typeof data !== 'object') {
-        lastError = upstreamFailure('modu provider unavailable');
-        coolHost(baseHost, UPSTREAM_COOLDOWN_MS);
-        continue;
-      }
-      if (ttl > 0) {
-        jsonCache.set(cacheKey, { expires: Date.now() + ttl, value: data });
-        if (jsonCache.size > 400) {
-          for (const [k, v] of jsonCache) if (v.expires <= Date.now()) jsonCache.delete(k);
-        }
-      }
-      return data;
-    }
-    throw lastError || new Error('modu provider unavailable');
-  })();
-
-  inflightJson.set(cacheKey, task);
-  try {
-    return await task;
-  } finally {
-    inflightJson.delete(cacheKey);
-  }
-}
-
-// 魔都的分类树和我们（暴风口径）的 id 完全不同，按中文分类名做映射。
-let moduClassCache = null;
-
-async function moduClasses() {
-  const now = Date.now();
-  if (moduClassCache && moduClassCache.expires > now) return moduClassCache.value;
-  const data = await moduJson({ ac: 'list' }, 6 * 60 * 60 * 1000);
-  const classes = (Array.isArray(data.class) ? data.class : []).map((c) => ({
-    id: Number(c.type_id),
-    pid: Number(c.type_pid),
-    name: String(c.type_name || '').trim(),
-  })).filter((c) => Number.isFinite(c.id));
-  const byName = new Map();
-  const byId = new Map();
-  for (const c of classes) {
-    if (c.name && !byName.has(c.name)) byName.set(c.name, c.id);
-    byId.set(c.id, c);
-  }
-  const value = { classes, byName, byId };
-  moduClassCache = { expires: now + 6 * 60 * 60 * 1000, value };
-  return value;
-}
-
-// 我们的一级分类 → 魔都的一级分类名（魔都把动漫拆成多个根，短剧只有 AI 漫剧一路）。
-const MODU_HEADLINE_NAMES = {
-  '1': ['电影'],
-  '2': ['连续剧'],
-  '3': ['综艺'],
-  '4': ['国产动漫', '日韩动漫', '欧美动漫', '港台动漫', '动漫电影'],
-  '5': ['AI漫剧'],
-  '7': ['体育'],
-};
-const MODU_NAME_ALIASES = {
-  短剧: 'AI漫剧',
-  短剧大全: 'AI漫剧',
-  电视剧: '连续剧',
-  动漫片: '国产动漫',
-  记录片: '纪录片',
-};
-// 一级分类只取前若干个子类各 1 页：魔都单请求约 1.2s，枚举全部子类会让冷启动拖到十几秒。
-const MODU_HEADLINE_LEAVES = 4;
-
-async function moduTypeSet(cat) {
-  const { classes, byName } = await moduClasses();
-  if (cat.kind === 'headline') {
-    const roots = (MODU_HEADLINE_NAMES[cat.value] || [])
-      .map((name) => byName.get(name))
-      .filter((id) => Number.isFinite(id));
-    if (!roots.length) throw new Error('modu category unsupported');
-    const ids = new Set(roots);
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const c of classes) {
-        if (!ids.has(c.id) && ids.has(c.pid)) { ids.add(c.id); changed = true; }
-      }
-    }
-    return [...ids].sort((a, b) => a - b);
-  }
-  const name = TYPE_NAMES[cat.value] || '';
-  const target = MODU_NAME_ALIASES[name] || name;
-  const id = byName.get(target);
-  if (!Number.isFinite(id)) throw new Error('modu category unsupported');
-  return [id];
-}
-
 // ---- 厂长资源（changzhang.tv）MacCMS JSON 适配 ----
-// 与暴风/魔都同构，独立缓存与节流；vod_id 加 cz- 前缀避免与其他源 id 冲突。
+// 与暴风同构，独立缓存与节流；vod_id 加 cz- 前缀避免与其他源 id 冲突。
 const czCache = new Map();
 const inflightCz = new Map();
 
@@ -1029,7 +903,7 @@ async function fetchBfzyList({ pg, t, year, withPlay }) {
 // Slim list rows omit year/area on this provider; fill them from one batch
 // detail call for the visible page.
 async function hydrate(list) {
-  // 只有暴风精简列表缺字段需要补抓；魔都取的就是 detail，4K/手动条目也不走这里。
+  // 只有暴风精简列表缺字段需要补抓；厂长/手动条目也不走这里。
   const ids = list.map((v) => String(v.vod_id || '')).filter((id) => /^\d{1,10}$/.test(id)).slice(0, PAGE_SIZE).join(',');
   if (!ids) return;
   const data = await upstreamJson({ ac: 'detail', ids }, TTL.list).catch(() => null);
@@ -1042,11 +916,6 @@ async function hydrate(list) {
 }
 
 async function fetchListLive({ pg, t, year, withPlay }) {
-  // 主源先行：魔都播放地址可用，分类按中文名映射，支持一级分类和原始子分类。
-  try {
-    const data = await fetchModuList({ pg, t, year, withPlay });
-    if (data && Array.isArray(data.list) && data.list.length) return data;
-  } catch {}
   const cat = categoryParam(t);
   // 原始 MacCMS 子分类（如 21=动作片）与年份筛选走暴风兜底：
   // 厂长虽有子分类，但其 type_id 体系与我方不同，为避免映射歧义保持与原版一致的行为。
@@ -1074,15 +943,9 @@ async function fetchDetailLive(ids) {
   const idList = String(ids).split(',');
   const bfzyIds = [...new Set(idList.filter((id) => /^\d{1,10}$/.test(id)))];
   const czIds = [...new Set(idList.filter((id) => isCzId(id)))];
-  const moduIds = [...new Set(idList.filter((id) => MODU_ID_RE.test(id)))];
-  if (bfzyIds.length + czIds.length + moduIds.length !== idList.length) throw new Error('invalid vod id');
+  if (bfzyIds.length + czIds.length !== idList.length) throw new Error('invalid vod id');
   const byId = new Map();
   const tasks = [];
-  if (moduIds.length) {
-    tasks.push(fetchModuDetail(moduIds).then((rows) => {
-      for (const row of rows) byId.set(String(row.vod_id), row);
-    }));
-  }
   if (bfzyIds.length) {
     tasks.push(fetchBfzyDetail(bfzyIds.join(',')).then((rows) => {
       for (const row of rows) byId.set(String(row.vod_id), row);
@@ -1111,94 +974,9 @@ async function fetchBfzySearch(wd, pg, withPlay) {
 
 async function fetchSearchLive(wd, pg, withPlay) {
   try {
-    const data = await fetchModuSearch(wd, pg, withPlay);
-    if (data && Array.isArray(data.list) && data.list.length) return data;
-  } catch {}
-  try {
     return await fetchCzSearch(wd, pg, withPlay);
   } catch {}
   return fetchBfzySearch(wd, pg, withPlay);
-}
-
-// ---- 魔都资源（主源）----
-// 魔都一页固定 20 条，`ac=detail` 直接带全集播放地址，所以列表也用 detail，省掉二次回源。
-async function fetchModuList({ pg, t, year, withPlay }) {
-  const page = parsePage(pg);
-  const pagesNeeded = Math.max(1, Math.ceil(PAGE_SIZE / UPSTREAM_PAGE_SIZE));
-  const upstreamStart = (page - 1) * pagesNeeded + 1;
-  const cat = categoryParam(t);
-  const types = cat ? await moduTypeSet(cat) : null;
-  const seen = new Set();
-  const merged = [];
-  let total = 0;
-  let upstreamPagecount = 1;
-
-  async function mergeOne(typeNum, upPage) {
-    const params = { ac: 'detail', pg: upPage };
-    if (typeNum != null) params.t = typeNum;
-    if (year) params.year = year;
-    const data = await moduJson(params, TTL.list).catch(() => null);
-    if (!data) return;
-    total += Number(data.total) || 0;
-    upstreamPagecount = Math.max(upstreamPagecount, Number(data.pagecount) || 1);
-    for (const item of (Array.isArray(data.list) ? data.list : [])) {
-      const key = String(item.vod_id || '');
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      merged.push(item);
-    }
-  }
-
-  const jobs = [];
-  if (types && types.length) {
-    const budget = cat.kind === 'headline' ? Math.min(types.length, MODU_HEADLINE_LEAVES) : types.length;
-    const chosen = types.slice(0, budget);
-    const perLeafPages = Math.max(1, Math.ceil(PAGE_SIZE / (UPSTREAM_PAGE_SIZE * chosen.length)));
-    for (const typeNum of chosen) {
-      for (let i = 0; i < perLeafPages; i += 1) jobs.push([typeNum, upstreamStart + i]);
-    }
-  } else {
-    for (let i = 0; i < pagesNeeded; i += 1) jobs.push([null, upstreamStart + i]);
-  }
-  await runLimited(jobs, 4, ([typeNum, upPage]) => mergeOne(typeNum, upPage));
-
-  // 一级分类只取了前几个子类；不够一屏时把其余子类各补一页。
-  if (types && types.length && merged.length < PAGE_SIZE) {
-    const done = new Set(jobs.map(([typeNum]) => typeNum));
-    const extra = types.filter((typeNum) => !done.has(typeNum));
-    if (extra.length) {
-      await runLimited(extra.map((typeNum) => [typeNum, upstreamStart]), 4, ([typeNum, upPage]) => mergeOne(typeNum, upPage));
-    }
-  }
-
-  if (!merged.length) throw new Error('modu list unavailable');
-  merged.sort((a, b) => String(b.vod_time || '').localeCompare(String(a.vod_time || '')));
-  const list = merged.slice(0, PAGE_SIZE).map((v) => ({ ...v, vod_id: `${MODU_ID_PREFIX}${v.vod_id}` }));
-  return {
-    page,
-    pagecount: Math.max(1, Math.floor(upstreamPagecount / pagesNeeded)),
-    total,
-    list,
-  };
-}
-
-async function fetchModuDetail(ids) {
-  const clean = ids.map((id) => String(id).replace(MODU_ID_PREFIX, '')).filter((id) => /^\d{1,10}$/.test(id));
-  if (!clean.length) return [];
-  const data = await moduJson({ ac: 'detail', ids: clean.join(',') }, TTL.detail);
-  const rows = Array.isArray(data.list) ? data.list : [];
-  return rows.map((v) => ({ ...v, vod_id: `${MODU_ID_PREFIX}${v.vod_id}` }));
-}
-
-async function fetchModuSearch(wd, pg, withPlay) {
-  const data = await moduJson({ ac: 'detail', wd, pg: parsePage(pg) }, TTL.list);
-  const list = (Array.isArray(data.list) ? data.list : []).map((v) => ({ ...v, vod_id: `${MODU_ID_PREFIX}${v.vod_id}` }));
-  return {
-    page: parsePage(pg),
-    pagecount: Number(data.pagecount) || 1,
-    total: Number(data.total) || list.length,
-    list,
-  };
 }
 
 let catalogWarningShown = false;
@@ -1338,11 +1116,11 @@ const DOUBAN_RESOLVE_LIMIT = 100;   // 最多为多少条候选做片名匹配
 const RANK_POOL_LIMIT = 80;         // 榜单池上限，决定可翻页的总条数
 
 // 直接向指定镜像发起一次搜索请求；镜像各自独立排队，并行匹配时可分摊压力。
-async function bfzySearchOnHost(host, wd, isModu = false) {
+async function searchOnHost(host, wd, isCz = false) {
   await hostSlot(host);
-  const qs = buildQuery({ ac: isModu ? 'detail' : 'list', wd, pg: 1 });
+  const qs = buildQuery({ ac: isCz ? 'detail' : 'list', wd, pg: 1 });
   const r = await httpGetText(`${host}/api.php/provide/vod/?${qs}`, {
-    headers: { 'User-Agent': UA, Accept: 'application/json,*/*', 'Accept-Encoding': 'identity', Referer: `${host}/` },
+    headers: { 'User-Agent': UA, Accept: 'application/json,*/*', 'Accept-Encoding': 'identity', Referer: `${isCz ? CZ_SITE : host}/` },
     timeout: UPSTREAM_TIMEOUT_MS,
   });
   if (r.error || r.status < 200 || r.status >= 300) {
@@ -1352,25 +1130,25 @@ async function bfzySearchOnHost(host, wd, isModu = false) {
   let data;
   try { data = JSON.parse(r.body.toString('utf8')); } catch { return null; }
   const rows = Array.isArray(data && data.list) ? data.list : [];
-  return isModu ? rows.map((v) => ({ ...v, vod_id: `${MODU_ID_PREFIX}${v.vod_id}` })) : rows;
+  return isCz ? rows.map((v) => ({ ...v, vod_id: `cz-${v.vod_id}` })) : rows;
 }
 
 // 把待匹配的豆瓣标题分摊到各健康镜像上并行搜索，避免串行等满 400ms×N。
-// 主源（魔都）的条目带着可播地址，优先在它这里找片；暴风只在魔都没命中时补位。
+// 主源（厂长）的条目带着可播地址，优先在它这里找片；暴风只在厂长没命中时补位。
 async function searchTitlesOnHosts(candidates, out) {
-  const moduHosts = MODU_HOSTS.filter((h) => !hostCooling(h));
+  const czHosts = CZ_HOSTS.filter((h) => !hostCooling(h));
   const bfzyHosts = UPSTREAM_HOSTS.filter((h) => !hostCooling(h));
-  const hosts = [...moduHosts.map((host) => ({ host, isModu: true })), ...bfzyHosts.map((host) => ({ host, isModu: false }))];
+  const hosts = [...czHosts.map((host) => ({ host, isCz: true })), ...bfzyHosts.map((host) => ({ host, isCz: false }))];
   if (!hosts.length) return;
   let cursor = 0;
-  await Promise.all(hosts.map(async ({ host, isModu }) => {
+  await Promise.all(hosts.map(async ({ host, isCz }) => {
     while (true) {
       const i = cursor;
       cursor += 1;
       if (i >= candidates.length) return;
       const c = candidates[i];
       if (out.has(c.key)) continue;
-      const list = await bfzySearchOnHost(host, c.title, isModu).catch(() => null);
+      const list = await searchOnHost(host, c.title, isCz).catch(() => null);
       if (!list) continue;
       const row = list.find((v) => titleKey(v && v.vod_name) === c.key) || null;
       if (row) out.set(c.key, { row, year: c.year });
@@ -1505,7 +1283,8 @@ async function fetchRankedListUpstream(kind, pg, withPlay, year) {
   const page = parsePage(pg);
   const y = parseYear(year);
   if (kind === 'new' && !y) {
-    const data = await fetchModuList({ pg: page, t: '', year: '', withPlay });
+    const data = await fetchCzList({ pg: page, t: '', year: '', withPlay });
+    await hydrateCz(data.list);
     return {
       page,
       pagecount: Math.max(1, Number(data.pagecount) || 1),
@@ -1516,12 +1295,12 @@ async function fetchRankedListUpstream(kind, pg, withPlay, year) {
   const all = [];
   const seen = new Set();
   // 榜单回退要扫多页上游，串行等于把每页的排队间隔叠起来；并发着色但保持页序稳定。
-  // 走魔都 detail 才有 vod_hits / vod_score，并顺手带上可播地址。
+  // 走厂长 detail 才有 vod_hits / vod_score，并顺手带上可播地址。
   const pageNos = Array.from({ length: RANK_SOURCE_PAGES }, (_, i) => i + 1);
   const pages = await Promise.all(pageNos.map((p) => {
     const params = { ac: 'detail', pg: p };
     if (y) params.year = y;
-    return moduJson(params, TTL.list).catch(() => null);
+    return czJson(params, TTL.list).catch(() => null);
   }));
   for (const data of pages) {
     if (!data) continue;
@@ -1530,7 +1309,7 @@ async function fetchRankedListUpstream(kind, pg, withPlay, year) {
       if (!key || seen.has(key)) continue;
       if (y && String(item.vod_year || '') !== y) continue;
       seen.add(key);
-      all.push({ ...item, vod_id: `${MODU_ID_PREFIX}${item.vod_id}` });
+      all.push({ ...item, vod_id: `cz-${item.vod_id}` });
     }
   }
   const metric = kind === 'hot'
@@ -1656,7 +1435,7 @@ async function resolveKanVod(item) {
   let row = await findLocalExactVod(title);
   if (!row) {
     try {
-      const data = await fetchModuSearch(title, 1, false);
+      const data = await fetchCzSearch(title, 1, false);
       const candidates = Array.isArray(data.list) ? data.list : [];
       row = candidates.find((v) => titleKey(v.vod_name) === key) || null;
     } catch {}
@@ -1862,9 +1641,7 @@ async function detailForPlay(id) {
   // 播放解析仍回采集源；结果按 PLAY_URL_CACHE_TTL（30 分钟）留在实例内、边缘缓存 1 小时。
   const row = isCzId(id)
     ? (await fetchCzDetail(id))[0] || null
-    : MODU_ID_RE.test(id)
-      ? (await fetchModuDetail([id])).find((item) => String(item.vod_id) === String(id)) || null
-      : (await fetchBfzyDetail(id)).find((item) => String(item.vod_id) === String(id)) || null;
+    : (await fetchBfzyDetail(id)).find((item) => String(item.vod_id) === String(id)) || null;
   // 采集到的详情同样回写数据库，供后续 ac=detail 直接命中。
   if (row) await saveCatalogQuery(key, { page: 1, pagecount: 1, total: 1, list: [row] }, TTL.detail);
   return row;
@@ -1895,7 +1672,7 @@ async function resolvePlayback(id, seq, refresh = false) {
   }
   const task = (async () => {
     const row = await detailForPlay(id);
-    // 魔都/厂长/暴风均为直链媒体（m3u8），无需回放页 HTML 解析。
+    // 厂长/暴风均为直链媒体（m3u8），无需回放页 HTML 解析。
     const episodes = row ? playableGroups(row.vod_play_url).flat() : [];
     const ep = episodes[seq];
     if (!ep) {
@@ -2793,7 +2570,7 @@ async function handleRequest(req, res) {
     }
     res.writeHead(302, {
       Location: media.toString(),
-      // 同一集的解析地址在魔都侧很稳定，边缘缓存 1 小时，避免每次开播都回源解析。
+      // 同一集的解析地址在采集侧很稳定，边缘缓存 1 小时，避免每次开播都回源解析。
       // r=1（客户端强刷）不缓存，保证拿到最新地址。
       'Cache-Control': refresh
         ? 'no-store'
@@ -2852,7 +2629,7 @@ async function handleRequest(req, res) {
       if (ch.kind === 'guess') {
         let body = {};
         if (req.method === 'POST') { try { body = await readJsonBody(req); } catch { body = {}; } }
-        const idRe = /^(?:\d{1,10}|mo-\d{1,10}|cz-\d{1,8})$/;
+        const idRe = /^(?:\d{1,10}|cz-\d{1,8})$/;
         const seeds = (Array.isArray(body.seeds) ? body.seeds : []).filter((s) => typeof s === 'string' && idRe.test(s)).slice(0, 5);
         const exclude = (Array.isArray(body.exclude) ? body.exclude : []).filter((s) => typeof s === 'string' && idRe.test(s)).slice(0, 20);
         const personalized = seeds.length ? await fetchGuessPool(seeds, exclude) : null;

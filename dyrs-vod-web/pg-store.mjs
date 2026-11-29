@@ -326,7 +326,7 @@ export class PgCatalogStore {
          payload_json = EXCLUDED.payload_json, episodes_json = EXCLUDED.episodes_json,
          detail_ready = EXCLUDED.detail_ready, fetched_at = EXCLUDED.fetched_at, expires_at = EXCLUDED.expires_at`,
       [
-        id, id.startsWith('4kcz-') ? '4kcz' : 'bfzy', name, nameKey(name),
+        id, /^(?:cz|4kcz)-/.test(id) ? 'cz' : 'bfzy', name, nameKey(name),
         text(payload.type_id), text(payload.vod_year), text(payload.vod_area),
         JSON.stringify(payload), JSON.stringify(storedEpisodes), detailReady ? 1 : 0, time, expiresAt,
       ],
@@ -375,7 +375,7 @@ export class PgCatalogStore {
       const detailReady = Boolean(episodes.length || (row.vod_content && row.vod_year));
       rows.push([
         id,
-        id.startsWith('4kcz-') ? '4kcz' : id.startsWith('mo-') ? 'modu' : 'bfzy',
+        /^(?:cz|4kcz)-/.test(id) ? 'cz' : 'bfzy',
         name, nameKey(name),
         text(payload.type_id), text(payload.vod_year), text(payload.vod_area),
         JSON.stringify(payload), JSON.stringify(episodes), detailReady ? 1 : 0,

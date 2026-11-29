@@ -1,10 +1,10 @@
 ## 项目概述
-把魔都资源（`caiji.moduapi.cc`，主源）、厂长资源 `changzhang.tv`（回退源，替代原 4K 站 `4kcz.com`）与 `bfzy1–5.tv`（暴风，仅元数据兜底，播放地址自 2026-11 起全站 404）的公开采集接口适配为一个统一的 TVBox / MacCMS 兼容 JSON 片库。服务只读取源站公开接口，不保存影片文件；播放时返回上游直链 m3u8 地址。
+把厂长资源 `changzhang.tv`（主源，替代原 4K 站 `4kcz.com`）与 `bfzy1–5.tv`（暴风，仅元数据兜底，播放地址自 2026-11 起全站 404）的公开采集接口适配为一个统一的 TVBox / MacCMS 兼容 JSON 片库。服务只读取源站公开接口，不保存影片文件；播放时返回上游直链 m3u8 地址。
 
 ## 技术栈
 - Node.js 24+（线上 Vercel 使用 Node 26），内置 `http`/`https`/`fs`/`path` + `node:sqlite`
 - 存储：PostgreSQL（`pg`，Vercel/Neon）优先；未配置连接串时回退本地 SQLite（`node:sqlite`，进程重启即丢失）
-- 三个源均为 MacCMS JSON API，无需 HTML 解析；ID 前缀区分命名空间：魔都 `mo-N`、厂长 `cz-N`、暴风纯数字
+- 两个源均为 MacCMS JSON API，无需 HTML 解析；ID 前缀区分命名空间：厂长 `cz-N`、暴风纯数字
 - 进程内 Map 缓存 + 数据库缓存：列表 60min、详情 12h、TVBox 配置 1h；过期目录先返回再后台刷新
 - 直播快照缓存 24h 并落库（`live_snapshots` 单行表）：冷启动/跨实例直接读库，采集成功后写回
 
@@ -37,18 +37,17 @@
 - 后台修改类接口校验同源 Origin；未登录返回 401，前端自动回到登录页
 
 ## 统一故障链
-- 目录、搜索、详情、播放解析统一顺序：`魔都 → changzhang.tv → bfzy1–5.tv`
+- 目录、搜索、详情、播放解析统一顺序：`changzhang.tv → bfzy1–5.tv`
 - 每个源总 Deadline 5 秒（`UPSTREAM_TIMEOUT_MS`，默认 5000），超时或异常立即切下一个源
-- ID 约定：魔都 `mo-N`、厂长 `cz-N`、暴风纯数字；不同源的 ID 不得互传（数字段各自独立，互传会放错片）
-- 分类：魔都按中文分类名映射（`MODU_HEADLINE_NAMES`/`MODU_NAME_ALIASES`，支持一级/子分类与年份）；厂长 `type_id` 1–5 与我方一级分类一一对应，列表行经 `CZ_LEAF_TO_HEADLINE` 归一，子分类与年份筛选回退暴风
-- 双源播放：仅暴风条目按片名（NFKC/空白规范化全等）+ 年份对位厂长，给出可播的「趣影二线」；魔都/厂长条目自身可播，不再跨源对位
+- ID 约定：厂长 `cz-N`、暴风纯数字；不同源的 ID 不得互传（数字段各自独立，互传会放错片）
+- 分类：厂长 `type_id` 1–5 与我方一级分类一一对应，列表行经 `CZ_LEAF_TO_HEADLINE` 归一；子分类与年份筛选回退暴风
+- 双源播放：仅暴风条目按片名（NFKC/空白规范化全等）+ 年份对位厂长，给出可播的「趣影二线」；厂长条目自身可播，不再跨源对位
 - 全部失败：浏览器文档导航回 `/?error=playback` 并提示“所有播放源暂不可用”；API、TVBox、`/resolve` 返回 HTTP 502 JSON
 
 ## 环境变量
 - `DATABASE_URL` / `POSTGRES_URL` / `POSTGRES_URL_NON_POOLING`（或 `PGHOST`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`）：PostgreSQL 连接；Vercel + Neon 会自动注入
 - `VOD_DB_PATH`：本地 SQLite 回退时的文件路径，默认 `dyrs-vod-web/data/catalog.db`
 - `DISABLE_DB`：设为 `1` 时禁用数据库，全部请求实时回源，后台不可用
-- `MODU_UPSTREAM_HOST`：魔都主源，默认 `https://caiji.moduapi.cc`
 - `CZ_UPSTREAM_HOST`：厂长 API 镜像列表，默认 `https://api.changzhang.tv`（兼容旧变量 `FOURKCZ_UPSTREAM_HOST`）；`CZ_SITE_HOST` 为主站 Referer，默认 `https://changzhang.tv`
 - `VOD_UPSTREAM_HOST`：暴风线路列表，默认 `bfzy1–5.tv`
 - `UPSTREAM_TIMEOUT_MS`：单源总超时，默认 5000
@@ -82,7 +81,7 @@
 ## 用户偏好与长期约束
 - 源站停运、访问拦截、非 JSON、关键结构缺失一律视为故障并切换，绝不把错误响应伪造成成功数据
 - 播放地址取自采集接口返回的直链 m3u8，不解析或执行上游页面 JavaScript
-- 播放/媒体 URL 来自可信采集接口：厂长直链 `svip.czzyplay.com`（分段 CDN 如 `jimxtc.com`）、魔都 `mdzy` 系 CDN；海报代理白名单含 `czzyplay.com`、`mdzypic.com`，防 SSRF
+- 播放/媒体 URL 来自可信采集接口：厂长直链 `svip.czzyplay.com`（分段 CDN 如 `jimxtc.com`）；海报代理白名单含 `czzyplay.com`，防 SSRF
 - 保留 `v.fengbao14.com` 广告分片过滤（`/video/adjump/`），其他域名维持 302
 - 存储层只保存目录、详情和剧集元数据，不保存上游播放页或短期 m3u8；`detailForPlay` 必须实时采集
 - 只维护 PostgreSQL 与本地 SQLite 两种存储实现，不再新增其他数据库后端
