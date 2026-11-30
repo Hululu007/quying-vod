@@ -145,9 +145,11 @@ export default {
       }
       if (new Date(event.scheduledTime).getUTCMinutes() === 0) {
         try {
-          const app = await getApp();
-          const snapshot = await app.warmLiveSnapshot();
-          console.log(`[cron] live snapshot ready: ${snapshot && snapshot.channels ? snapshot.channels.length : 0} channels`);
+          // 走内部路由而不是直接调用：需要 requestStores 上下文，快照才会写回数据库。
+          const res = await internalGet(env, '/api/live/warm');
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) console.warn(`[cron] live warm HTTP ${res.status}`);
+          else console.log(`[cron] live snapshot ready: ${body.total || 0} channels`);
         } catch (error) {
           console.warn('[cron] live warm failed:', (error && error.message) || error);
         }

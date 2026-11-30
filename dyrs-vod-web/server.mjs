@@ -2387,6 +2387,17 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // 定时预热：返回极小的结果，避免整份清单序列化；快照过期时才真正重建并落库。
+  if (p === '/api/live/warm') {
+    try {
+      const snapshot = await liveCollector.getSnapshot();
+      sendJson(res, 200, { ok: true, total: snapshot.channels.length, updatedAt: snapshot.updatedAt });
+    } catch (error) {
+      sendJson(res, 502, { ok: false, error: String((error && error.message) || error) });
+    }
+    return;
+  }
+
   if (p === '/api/live/groups' || p === '/api/live/channels' || p === '/live.m3u') {
     let snapshot;
     try {
@@ -2394,8 +2405,7 @@ async function handleRequest(req, res) {
     } catch (error) {
       sendJson(res, 502, { ok: false, error: String((error && error.message) || error) });
       return;
-    }
-    // 冷启动首次采集未完成：立刻回占位（no-store，避免 CDN 缓存空结果），采集在后台继续，客户端稍后重试。
+    }    // 冷启动首次采集未完成：立刻回占位（no-store，避免 CDN 缓存空结果），采集在后台继续，客户端稍后重试。
     if (!snapshot) {
       if (p === '/api/live/groups') {
         res.setHeader('Retry-After', '10');
