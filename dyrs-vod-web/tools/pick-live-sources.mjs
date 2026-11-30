@@ -33,6 +33,11 @@ const SOURCES = [
   'https://cdn.jsdelivr.net/gh/Guovin/iptv-api@gd/output/result.m3u',
   'https://live.zbds.top/tv/iptv4.m3u',
   'https://iptv-org.github.io/iptv/countries/cn.m3u',
+  // 扩充候选池：多来源交叉，提升冷门台/备用线路命中率
+  'https://cdn.jsdelivr.net/gh/YanG-1989/m3u@main/Gather.m3u',
+  'https://cdn.jsdelivr.net/gh/iptv-org/iptv@master/streams/cn.m3u',
+  'https://cdn.jsdelivr.net/gh/Guovin/iptv-api@gd/output/result.txt',
+  'https://cdn.jsdelivr.net/gh/zbefine/iptv@main/iptv.m3u',
 ];
 
 // 单响应体积上限：合法 m3u8 清单/分片探针都在 MB 级以内。
@@ -106,14 +111,41 @@ async function fetchListWithRetry(url, attempts = 3) {
 }
 
 async function probeDirect(rawUrl) {
-  try {
-    const res = await fetchFollow(rawUrl, { timeout: TIMEOUT_MS, headers: { Range: 'bytes=0-65535' } });
-    const text = (res.body || '').replace(/^\uFEFF/, '').trimStart();
-    const ok = res.status >= 200 && res.status < 400 && text.startsWith('#EXTM3U');
-    return { ok, ms: res.ms || 0 };
-  } catch {
-    return { ok: false, ms: 0 };
+  // 同一路源常同时存在 http/https 入口；任一枚举可用即视为可播。
+  const alt = rawUrl.startsWith('http://')
+    ? rawUrl.replace(/^http:/, 'https:')
+    : rawUrl.replace(/^https:/, 'http:');
+  for (const url of [rawUrl, alt]) {
+    try { if (await probeOne(url)) return { ok: true, ms: 0 }; } catch { /* 尝试下一个协议 */ }
   }
+  return { ok: false, ms: 0 };
+}
+
+function firstEntry(text) {
+  for (const raw of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (/^https?:/i.test(line)) return line;
+  }
+  return '';
+}
+
+async function checkManifest(url) {
+  const res = await fetchFollow(url, { timeout: TIMEOUT_MS, headers: { Range: 'bytes=0-131071' } });
+  const text = (res.body || '').replace(/^\uFEFF/, '').trimStart();
+  if (!(res.status >= 200 && res.status < 400) || !text.startsWith('#EXTM3U')) return null;
+  return text;
+}
+
+// 多层校验：主清单要能解析出可用的子清单/分片，避免“清单 200、实际已失效”。
+async function probeOne(url) {
+  const text = await checkManifest(url);
+  if (!text) return false;
+  if (!/#EXT-X-STREAM-INF/i.test(text)) return true;
+  const child = firstEntry(text);
+  if (!child) return false;
+  const childText = await checkManifest(new URL(child, url).toString());
+  return !!childText;
 }
 
 async function probeViaProxy(rawUrl) {
@@ -133,6 +165,26 @@ async function probeViaProxy(rawUrl) {
 }
 
 const probe = VIA ? probeViaProxy : probeDirect;
+
+// 兼容 TXT 清单（如 Guovin 的 result.txt：每行 `频道名,播放地址`）。
+function parseTxt(text) {
+  const rows = [];
+  for (const raw of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || /#genre#/i.test(line)) continue;
+    const idx = line.lastIndexOf(',');
+    if (idx <= 0) continue;
+    const name = line.slice(0, idx).trim();
+    const url = line.slice(idx + 1).trim();
+    if (name && /^https?:/i.test(url)) rows.push({ name, url });
+  }
+  return rows;
+}
+
+function parseList(text) {
+  const body = text.replace(/^\uFEFF/, '').trimStart();
+  return /^#EXTM3U/i.test(body) ? parseM3U(body) : parseTxt(body);
+}
 
 function parseM3U(text) {
   const rows = [];
@@ -226,7 +278,7 @@ async function main() {
   for (const src of SOURCES) {
     try {
       const res = await fetchListWithRetry(src);
-      const rows = parseM3U(res.body || '');
+      const rows = parseList(res.body || '');
       rows.forEach((r) => allRows.push({ ...r, src }));
       console.log(`  OK  ${src.split('/').slice(-2).join('/').padEnd(30)} ${rows.length} 条`);
     } catch (e) {
