@@ -1114,41 +1114,40 @@ const DOUBAN_COLLECTIONS = {
 const DOUBAN_CANDIDATE_LIMIT = 100; // 每个榜单最多取多少条豆瓣候选
 const DOUBAN_RESOLVE_LIMIT = 100;   // 最多为多少条候选做片名匹配
 const RANK_POOL_LIMIT = 80;         // 榜单池上限，决定可翻页的总条数
+const RANK_SEARCH_CONCURRENCY = 8;  // 片名匹配的并发度（实测 80 条冷查询约 6s 且无失败）
+const RANK_BUILD_BUDGET_MS = 30000; // 构池时间预算（Vercel 函数上限 60s，留出落库余量）
 
-// 直接向指定镜像发起一次搜索请求；镜像各自独立排队，并行匹配时可分摊压力。
-async function searchOnHost(host, wd, isCz = false) {
-  await hostSlot(host);
-  const qs = buildQuery({ ac: isCz ? 'detail' : 'list', wd, pg: 1 });
+// 向厂长镜像按片名搜索；榜单匹配走并发，因此不占用全局 400ms 主机节流。
+// 单条失败只当未命中：批量匹配时一次超时不应触发整源冷却，否则整张榜会瞬间变空。
+// 暴风播放地址已全站失效，不再参与榜单匹配。
+async function searchOnHost(host, wd) {
+  const qs = buildQuery({ ac: 'detail', wd, pg: 1 });
   const r = await httpGetText(`${host}/api.php/provide/vod/?${qs}`, {
-    headers: { 'User-Agent': UA, Accept: 'application/json,*/*', 'Accept-Encoding': 'identity', Referer: `${isCz ? CZ_SITE : host}/` },
-    timeout: UPSTREAM_TIMEOUT_MS,
+    headers: { 'User-Agent': UA, Accept: 'application/json,*/*', 'Accept-Encoding': 'identity', Referer: `${CZ_SITE}/` },
+    timeout: Math.max(UPSTREAM_TIMEOUT_MS, 8000),
   });
-  if (r.error || r.status < 200 || r.status >= 300) {
-    coolHost(host, UPSTREAM_COOLDOWN_MS);
-    return null;
-  }
+  if (r.error || r.status < 200 || r.status >= 300) return null;
   let data;
   try { data = JSON.parse(r.body.toString('utf8')); } catch { return null; }
   const rows = Array.isArray(data && data.list) ? data.list : [];
-  return isCz ? rows.map((v) => ({ ...v, vod_id: `cz-${v.vod_id}` })) : rows;
+  return rows.map((v) => ({ ...v, vod_id: `cz-${v.vod_id}` }));
 }
 
-// 把待匹配的豆瓣标题分摊到各健康镜像上并行搜索，避免串行等满 400ms×N。
-// 主源（厂长）的条目带着可播地址，优先在它这里找片；暴风只在厂长没命中时补位。
-async function searchTitlesOnHosts(candidates, out) {
-  const czHosts = CZ_HOSTS.filter((h) => !hostCooling(h));
-  const bfzyHosts = UPSTREAM_HOSTS.filter((h) => !hostCooling(h));
-  const hosts = [...czHosts.map((host) => ({ host, isCz: true })), ...bfzyHosts.map((host) => ({ host, isCz: false }))];
+// 把待匹配的豆瓣标题并发分摊到各厂长镜像上搜索；超过时间预算即停止，宁缺毋滥。
+async function searchTitlesOnHosts(candidates, out, deadline) {
+  const hosts = CZ_HOSTS.filter((h) => !hostCooling(h));
   if (!hosts.length) return;
   let cursor = 0;
-  await Promise.all(hosts.map(async ({ host, isCz }) => {
-    while (true) {
+  await Promise.all(Array.from({ length: RANK_SEARCH_CONCURRENCY }, async () => {
+    while (Date.now() < deadline) {
       const i = cursor;
       cursor += 1;
       if (i >= candidates.length) return;
       const c = candidates[i];
       if (out.has(c.key)) continue;
-      const list = await searchOnHost(host, c.title, isCz).catch(() => null);
+      const host = hosts[i % hosts.length];
+      let list = await searchOnHost(host, c.title).catch(() => null);
+      if (!list) list = await searchOnHost(host, c.title).catch(() => null); // 偶发超时重试一次
       if (!list) continue;
       const row = list.find((v) => titleKey(v && v.vod_name) === c.key) || null;
       if (row) out.set(c.key, { row, year: c.year });
@@ -1204,6 +1203,7 @@ function rankYearMatches(year, y) {
 }
 
 async function fetchDoubanRankPool(kind, y) {
+  const deadline = Date.now() + RANK_BUILD_BUDGET_MS;
   const ids = DOUBAN_COLLECTIONS[kind] || [];
   const candidates = [];
   const seen = new Set();
@@ -1219,16 +1219,18 @@ async function fetchDoubanRankPool(kind, y) {
   }
   if (!candidates.length) throw new Error('douban rank unavailable');
 
-  // 命中本地库的候选直接复用；其余按片名分摊到多个镜像并行搜索。
   const matched = new Map();
-  const pending = [];
+
+  // 1) 本地库已收录的厂长条目直接复用；暴风行不采用（播放地址全站失效）。
   for (const c of candidates) {
     let row = null;
     try { row = await findLocalExactVod(c.title); } catch {}
-    if (row) matched.set(c.key, { row, year: c.year });
-    else pending.push(c);
+    if (row && isCzId(row.vod_id)) matched.set(c.key, { row, year: c.year });
   }
-  await searchTitlesOnHosts(pending.slice(0, DOUBAN_RESOLVE_LIMIT), matched);
+
+  // 2) 仍未命中的候选并发按片名搜索（厂长 ac=list 的列表页只含近期上传，不能代替全库检索）。
+  const pending = candidates.filter((c) => !matched.has(c.key)).slice(0, DOUBAN_RESOLVE_LIMIT);
+  if (pending.length && Date.now() < deadline) await searchTitlesOnHosts(pending, matched, deadline);
 
   const rows = [];
   const rowSeen = new Set();
@@ -1255,7 +1257,7 @@ async function fetchRankedList(kind, pg, withPlay, year) {
   const y = parseYear(year);
   try {
     // 快照必须是 { page, pagecount, total, list } 结构，才能被查询缓存正确存取。
-    const cached = await catalogQuery(`rank:douban:v3:${kind}:${y || ''}`, TTL.list, async () => {
+    const cached = await catalogQuery(`rank:douban:v4:${kind}:${y || ''}`, TTL.list, async () => {
       const list = await fetchDoubanRankPool(kind, y);
       return { page: 1, pagecount: 1, total: list.length, list };
     });
