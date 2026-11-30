@@ -21,6 +21,8 @@ const TIMEOUT_MS = Number(process.env.TIMEOUT_MS || 4000);
 const CONCURRENCY = Number(process.env.CONCURRENCY || 16);
 const VIA = (process.argv.find((a) => a.startsWith('--via=')) || '').slice(6).replace(/\/$/, '');
 const GROUP_FILTER = (process.env.GROUPS || '').trim(); // 'weishi' / 'defang' / '' 全部
+// MERGE=1：在已有清单基础上追加本轮探测到的新线路（每台最多 3 条），用于「直连 + 代理」两轮互补。
+const MERGE = String(process.env.MERGE || '') === '1';
 
 // 与 live.mjs DEFAULT_LIVE_SOURCES 保持一致的候选源。
 // 注意：本机网络常无法直连 raw.githubusercontent.com，GitHub 仓库统一走 jsDelivr CDN
@@ -314,11 +316,15 @@ async function main() {
 
   for (const g of groups) {
     console.log(`\n【${g.label}】探测 ${g.list.length} 个频道…`);
-    const out = []; // { name, url }
-    let done = 0;
     const total = g.list.length;
     const fname = `${g.key === 'weishi' ? 'weishi' : 'defang'}-live.m3u`;
     const fpath = path.join(outDir, fname);
+    const existing = MERGE && fs.existsSync(fpath) ? parseM3U(fs.readFileSync(fpath, 'utf8')) : [];
+    const out = existing.map((r) => ({ name: cleanName(r.name), url: r.url }));
+    const seen = new Set(out.map((o) => `${keyOf(o.name)}|${o.url}`));
+    const lineCount = new Map();
+    for (const o of out) { const k = keyOf(o.name); lineCount.set(k, (lineCount.get(k) || 0) + 1); }
+    let done = 0;
     // 检查点：每完成 25 个频道就落盘一次，防止后期异常（如上游超大响应/进程被杀）丢掉整轮成果
     const writeCheckpoint = () => {
       const m3u = ['#EXTM3U'];
@@ -329,7 +335,18 @@ async function main() {
       let found = false;
       for (const url of ch.urls) {
         const r = await probe(url);
-        if (r.ok) { out.push({ name: cleanName(ch.rawName), url }); found = true; break; }
+        if (r.ok) {
+          const name = cleanName(ch.rawName);
+          const k = keyOf(name);
+          const lineKey = `${k}|${url}`;
+          if (!seen.has(lineKey) && (lineCount.get(k) || 0) < 3) {
+            seen.add(lineKey);
+            lineCount.set(k, (lineCount.get(k) || 0) + 1);
+            out.push({ name, url });
+          }
+          found = true;
+          break;
+        }
       }
       done += 1;
       if (done % 50 === 0 || done === total) {
