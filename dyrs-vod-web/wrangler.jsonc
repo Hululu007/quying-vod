@@ -7,6 +7,10 @@
   "observability": {
     "enabled": true
   },
+  // 定时任务：每 10 分钟推进一轮目录采集；整点时预热直播快照（见 worker.mjs scheduled）。
+  "triggers": {
+    "crons": ["*/10 * * * *"]
+  },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -18,7 +22,7 @@
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
-      "id": "9c5f5cc104bd4ce4861bc1caeaeba9f7"
+      "id": "6cc0411ac1ce40a1bf69bd720eb90f47"
     }
   ],
   "vars": {

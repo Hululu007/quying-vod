@@ -85,6 +85,18 @@ async function serveStatic(request, env, url) {
 
 let warmed = false;
 
+// 内部请求：直接走 requestHandler，不经过网络，供定时任务复用同一套路由。
+async function internalGet(env, path) {
+  globalThis.__CF_ENV__ = env;
+  const app = await getApp();
+  const url = new URL(`https://internal${path}`);
+  const request = new Request(url.toString(), { method: 'GET' });
+  const req = makeRequest(request, url, null);
+  const res = makeResponse(req);
+  await app.requestHandler(req, res);
+  return res.toResponse();
+}
+
 export default {
   async fetch(request, env, ctx) {
     // runtime.mjs 在模块加载时读取该全局变量判断运行环境。
@@ -115,5 +127,31 @@ export default {
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
       });
     }
+  },
+
+  // Cloudflare Cron：每 10 分钟推进一轮目录采集，每小时预热一次直播快照。
+  async scheduled(event, env, ctx) {
+    const token = String(env.COLLECT_TOKEN || '').trim();
+    ctx.waitUntil((async () => {
+      if (token) {
+        try {
+          const res = await internalGet(env, `/api/admin/collect?token=${encodeURIComponent(token)}&pages=2`);
+          if (!res.ok) console.warn(`[cron] collect HTTP ${res.status}`);
+        } catch (error) {
+          console.warn('[cron] collect failed:', (error && error.message) || error);
+        }
+      } else {
+        console.warn('[cron] COLLECT_TOKEN 未配置，跳过目录采集');
+      }
+      if (new Date(event.scheduledTime).getUTCMinutes() === 0) {
+        try {
+          const app = await getApp();
+          const snapshot = await app.warmLiveSnapshot();
+          console.log(`[cron] live snapshot ready: ${snapshot && snapshot.channels ? snapshot.channels.length : 0} channels`);
+        } catch (error) {
+          console.warn('[cron] live warm failed:', (error && error.message) || error);
+        }
+      }
+    })());
   },
 };
