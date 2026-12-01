@@ -356,7 +356,8 @@ async function czCounterpartRow(v) {
   if (!want) return null;
   const key = `b:${want}:${(v && v.vod_year) || ''}`;
   const hit = pairCache.get(key);
-  if (hit && Date.now() - hit.at < PAIR_TTL_MS) return hit.row || null;
+  // 命中缓存 30 分钟；「没对位到」只缓存 1 分钟，避免上游临时超时把影片锁死半小时。
+  if (hit && Date.now() - hit.at < (hit.row ? PAIR_TTL_MS : 60 * 1000)) return hit.row || null;
   if (pairCache.size > 3000) {
     for (const [k, item] of pairCache) if (Date.now() - item.at >= PAIR_TTL_MS) pairCache.delete(k);
   }
