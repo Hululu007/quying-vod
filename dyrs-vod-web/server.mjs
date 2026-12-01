@@ -3233,6 +3233,13 @@ async function handleRequest(req, res) {
       followRedirects: true,
     });
     if (r.error || r.status < 200 || r.status >= 300) {
+      // 部分媒体 CDN 会对同一出口 IP 的高频取流直接 403/429（如 super.ffzy-online*.com）。
+      // 此时回退直连：把客户端 302 到上游分片，让它用自己的网络去取，避免整条线路不可播。
+      if (!r.error && (r.status === 403 || r.status === 429)) {
+        res.writeHead(302, { Location: target, 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+        res.end();
+        return;
+      }
       res.writeHead(r.status >= 400 ? r.status : 502, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'upstream error' }));
       return;
