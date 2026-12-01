@@ -252,3 +252,22 @@ test('迷你精选清单只保留央视/卫视/地方并限制线路数', () => 
   assert.match(order[0], /CCTV1/);
   assert.match(order[2], /CCTV2/);
 });
+
+test('台名与 URL 频道标识一致性校验（拦截 cctv5p 顶替 CCTV-5）', () => {
+  assert.equal(typeof live.isChannelLineConsistent, 'function');
+  assert.equal(live.isChannelLineConsistent('CCTV-5', 'http://38.75.136.137:98/gslb/dsdqpub/cctv5p.m3u8?auth=testpub'), false);
+  assert.equal(live.isChannelLineConsistent('CCTV-5+', 'http://38.75.136.137:98/gslb/dsdqpub/cctv5p.m3u8?auth=testpub'), true);
+  assert.equal(live.isChannelLineConsistent('CCTV-5', 'http://107.150.60.122/live/cctv5hd.m3u8'), true);
+  assert.equal(live.isChannelLineConsistent('CCTV-1', 'http://192.151.150.154/live/cctv1hd.m3u8'), true);
+  assert.equal(live.isChannelLineConsistent('CCTV-1', 'http://198.204.228.26/live/cctv6hd.m3u8'), false);
+  assert.equal(live.isChannelLineConsistent('CCTV-13', 'http://120.76.248.139/live/bfgd/4200000067.m3u8'), true);
+});
+
+test('mergeLiveChannels 丢弃台名与 URL 不一致的错标线路', () => {
+  const channels = live.mergeLiveChannels([
+    { name: 'CCTV-5', url: 'http://38.75.136.137:98/gslb/dsdqpub/cctv5p.m3u8?auth=testpub', source: 'a' },
+    { name: 'CCTV-5', url: 'http://107.150.60.122/live/cctv5hd.m3u8', source: 'a' },
+  ]);
+  const c5 = channels.find((c) => c.name === 'CCTV-5');
+  assert.deepEqual(c5.lines.map((l) => l.url), ['http://107.150.60.122/live/cctv5hd.m3u8']);
+});

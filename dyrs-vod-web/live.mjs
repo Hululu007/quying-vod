@@ -299,6 +299,19 @@ export function parseM3U(text, source = '') {
   return rows;
 }
 
+// 台名与 URL 的频道标识必须一致：拦截「名字对、地址是隔壁台」的错标线路。
+// 典型：采集端拿 cctv5p（CCTV-5+）顶替 CCTV-5。URL 里没有可识别的 cctv 标识时放行。
+export function isChannelLineConsistent(name, url) {
+  const n = /CCTV[\s-]?(\d{1,2})(\+)?/i.exec(String(name || ''));
+  if (!n) return true;
+  const u = /cctv[_-]?(\d{1,2})(plus|p|hd)?/i.exec(String(url || ''));
+  if (!u) return true;
+  if (Number(n[1]) !== Number(u[1])) return false;
+  const namePlus = Boolean(n[2]);
+  const urlPlus = /^(p|plus)$/i.test(u[2] || '');
+  return namePlus === urlPlus;
+}
+
 export function mergeLiveChannels(entries) {
   const byName = new Map();
   const rawGroupMap = new Map(); // key → 该频道出现过的所有上游 rawGroup，用于合并后二次归类
@@ -327,6 +340,7 @@ export function mergeLiveChannels(entries) {
     if (!channel.tvgId && entry.tvgId) channel.tvgId = String(entry.tvgId).trim();
     if (!channel.logo && entry.logo) channel.logo = httpUrl(entry.logo);
     if (!channel.lines.some((line) => line.url === url)) {
+      if (!isChannelLineConsistent(channel.name, url)) continue;
       channel.lines.push({ url, source: String(entry.source || '').trim() || '直播源' });
     }
   }
