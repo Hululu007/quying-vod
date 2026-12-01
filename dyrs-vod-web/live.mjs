@@ -417,12 +417,21 @@ export function buildLiveMiniM3U(channels, { maxChannels = 100, maxLines = 2 } =
     const y = miniCctvRank(b);
     return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || String(a.name).localeCompare(String(b.name), 'zh');
   });
-  // 地方台按省份优先级各取一条，不足再用其余补满，避免同一省份刷屏。
+  // 地方台按省份优先级各取一条；同省内优先「新闻综合 > 综合 > 都市」，避免首屏挑到小众频道。
+  const localScore = (channel) => {
+    const name = String(channel.name || '');
+    if (name.includes('新闻综合')) return 3;
+    if (name.includes('综合')) return 2;
+    if (name.includes('都市')) return 1;
+    return 0;
+  };
   const pickedLocal = [];
   for (const province of MINI_PROVINCES) {
     if (pickedLocal.length >= MINI_LOCAL_MAX) break;
-    const hit = local.find((channel) => !pickedLocal.includes(channel) && String(channel.name).includes(province));
-    if (hit) pickedLocal.push(hit);
+    const candidates = local.filter((channel) => !pickedLocal.includes(channel) && String(channel.name).includes(province));
+    if (!candidates.length) continue;
+    candidates.sort((a, b) => localScore(b) - localScore(a));
+    pickedLocal.push(candidates[0]);
   }
   for (const channel of local) {
     if (pickedLocal.length >= MINI_LOCAL_MAX) break;
