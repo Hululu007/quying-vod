@@ -2090,7 +2090,9 @@ function parseCookies(req) {
   for (const part of String(req.headers.cookie || '').split(';')) {
     const idx = part.indexOf('=');
     if (idx < 0) continue;
-    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    const key = part.slice(0, idx).trim();
+    const raw = part.slice(idx + 1).trim();
+    try { out[key] = decodeURIComponent(raw); } catch { out[key] = raw; }
   }
   return out;
 }
@@ -2110,6 +2112,8 @@ function extractCardCode(req, url) {
 // 卡密强制授权中间件。返回 true 放行，false 表示已写入 401/503 响应，调用方应直接 return。
 async function enforceCardAuth(req, res, p, url) {
   if (!REQUIRE_CARD || !AUTH_PROTECTED_PATHS.has(p)) return true;
+  // 后台已登录会话视为最高权限，不再要求卡密（否则管理员在后台刷新直播也会被卡住）
+  if (await adminToken(req)) return true;
   if (!STORES.adminStore) {
     sendJson(res, 503, { ok: false, error: '授权未启用：数据库不可用' });
     return false;
@@ -2150,6 +2154,50 @@ function sameOrigin(req) {
   // 浏览器同源请求（含 fetch 的 PUT/POST）一定带 Origin，缺失即视为不可信
   if (!origin) return false;
   try { return new URL(origin).host === String(req.headers.host || ''); } catch { return false; }
+}
+
+// ---- 轻量防爆破（内存级，单实例有效；多实例各自计数，仍能显著抬高爆破成本）----
+const AUTH_THROTTLE = new Map();
+
+function clientIp(req) {
+  const fwd = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  if (fwd) return fwd;
+  return String(req.headers['x-real-ip'] || '').trim()
+    || String((req.socket && req.socket.remoteAddress) || 'unknown');
+}
+
+function throttleKey(req, bucket) {
+  return `${bucket}:${clientIp(req)}`;
+}
+
+// 返回需要等待的秒数；0 表示未超限。
+function throttleWait(req, bucket, limit) {
+  const rec = AUTH_THROTTLE.get(throttleKey(req, bucket));
+  if (!rec || rec.resetAt <= Date.now()) return 0;
+  return rec.count >= limit ? Math.max(1, Math.ceil((rec.resetAt - Date.now()) / 1000)) : 0;
+}
+
+function throttleHit(req, bucket, windowMs) {
+  const key = throttleKey(req, bucket);
+  const nowMs = Date.now();
+  const rec = AUTH_THROTTLE.get(key);
+  if (!rec || rec.resetAt <= nowMs) {
+    if (AUTH_THROTTLE.size > 4000) {
+      for (const [k, v] of AUTH_THROTTLE) if (v.resetAt <= nowMs) AUTH_THROTTLE.delete(k);
+    }
+    AUTH_THROTTLE.set(key, { count: 1, resetAt: nowMs + windowMs });
+    return;
+  }
+  rec.count += 1;
+}
+
+function throttleReset(req, bucket) {
+  AUTH_THROTTLE.delete(throttleKey(req, bucket));
+}
+
+function tooManyAttempts(res, seconds) {
+  res.setHeader('Retry-After', String(seconds));
+  sendJson(res, 429, { ok: false, error: `尝试过于频繁，请 ${seconds} 秒后再试` });
 }
 
 function csvCell(value) {
@@ -2193,12 +2241,17 @@ async function handleAdmin(req, res, p, url) {
   const method = req.method;
 
   if (p === '/api/admin/login' && method === 'POST') {
+    // 防密码爆破：同 IP 10 分钟内最多 8 次失败
+    const wait = throttleWait(req, 'login', 8);
+    if (wait) { tooManyAttempts(res, wait); return; }
     let body;
     try { body = await readJsonBody(req); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
     if (!await STORES.adminStore.verifyPassword(body.password || '')) {
+      throttleHit(req, 'login', 10 * 60 * 1000);
       sendJson(res, 401, { ok: false, error: '密码错误' });
       return;
     }
+    throttleReset(req, 'login');
     const token = await STORES.adminStore.createSession();
     res.setHeader('Set-Cookie', adminCookie(req, token, 7 * 24 * 3600));
     sendJson(res, 200, { ok: true });
@@ -2217,8 +2270,12 @@ async function handleAdmin(req, res, p, url) {
     if (!await adminToken(req)) {
       const settings = await STORES.adminStore.getSettings();
       const expected = String(settings.collect_token || '');
-      const given = String(body.token || url.searchParams.get('token') || '');
+      // 只接受请求体或请求头，拒绝 query（会进访问日志 / Referer / 浏览器历史）
+      const given = String(body.token || req.headers['x-collect-token'] || '');
+      const wait = throttleWait(req, 'collect', 20);
+      if (wait) { tooManyAttempts(res, wait); return; }
       if (!expected || !safeEqual(given, expected)) {
+        throttleHit(req, 'collect', 10 * 60 * 1000);
         sendJson(res, 401, { ok: false, error: '采集密钥无效' });
         return;
       }
@@ -2238,8 +2295,12 @@ async function handleAdmin(req, res, p, url) {
     if (!await adminToken(req)) {
       const settings = await STORES.adminStore.getSettings();
       const expected = String(settings.collect_token || '');
-      const given = String(body.token || url.searchParams.get('token') || '');
+      // 只接受请求体或请求头，拒绝 query
+      const given = String(body.token || req.headers['x-collect-token'] || '');
+      const wait = throttleWait(req, 'collect', 20);
+      if (wait) { tooManyAttempts(res, wait); return; }
       if (!expected || !safeEqual(given, expected)) {
+        throttleHit(req, 'collect', 10 * 60 * 1000);
         sendJson(res, 401, { ok: false, error: '密钥无效' });
         return;
       }
@@ -2453,9 +2514,11 @@ async function handleAdmin(req, res, p, url) {
     // POST /api/admin/live/sources — 导入（name+url 或 text），自动探测
     if (p === '/api/admin/live/sources' && method === 'POST') {
       if (!dbAvailable) { sendJson(res, 503, { ok: false, error: '后台未启用：数据库不可用' }); return; }
-      const body = await readJsonBody(req);
-      const name = String(body.name || '').trim();
-      const url = String(body.url || '').trim();
+      // 粘贴整份 M3U 可能超过默认 64KB，这里放宽到 512KB
+      let body;
+      try { body = await readJsonBody(req, 512 * 1024); } catch (e) { sendJson(res, 413, { ok: false, error: e.message }); return; }
+      const name = String(body.name || '').trim().slice(0, 80);
+      const url = String(body.url || '').trim().slice(0, 2000);
       const text = String(body.text || '').trim();
       const always = body.always ? 1 : 0;
       if (!name) { sendJson(res, 400, { ok: false, error: '名称必填' }); return; }
@@ -2727,6 +2790,10 @@ async function handleRequest(req, res) {
     return;
   }
   if (p === '/api/card/verify') {
+    // 防枚举：同 IP 每分钟最多 30 次
+    const wait = throttleWait(req, 'cardverify', 30);
+    if (wait) { tooManyAttempts(res, wait); return; }
+    throttleHit(req, 'cardverify', 60 * 1000);
     const code = (url.searchParams.get('code') || '').trim();
     if (!code) { sendJson(res, 400, { ok: false, error: 'code is required' }); return; }
     sendJsonCacheable(res, 200, { ok: true, ...(STORES.adminStore ? await STORES.adminStore.verifyCard(code) : { valid: false, reason: '后台未启用' }) }, { sMaxAge: 60, maxAge: 10 });
