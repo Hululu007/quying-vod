@@ -3380,42 +3380,26 @@ async function handleRequest(req, res) {
       return;
     }
     const { media, name } = resolved;
-    const adRule = m3u8AdRule(media);
-    if (p === '/play.m3u8' && adRule) {
-      const r = await httpGetText(media.toString(), {
-        headers: { 'User-Agent': UA, Accept: 'application/vnd.apple.mpegurl,application/x-mpegURL,*/*', 'Accept-Encoding': 'identity' },
-        timeout: UPSTREAM_TIMEOUT_MS,
-      });
-      const body = r.body ? r.body.toString('utf8') : '';
-      if (r.error || r.status < 200 || r.status >= 300 || !body.trimStart().startsWith('#EXTM3U')) {
-        fail(502, 'media playlist unavailable');
-        return;
-      }
-      let filtered;
-      try { filtered = filterM3u8(body, media, adRule); } catch (error) { fail(502, error); return; }
-      res.writeHead(200, {
-        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
-        'Content-Length': Buffer.byteLength(filtered),
-        'Cache-Control': 'no-store',
-        'Access-Control-Allow-Origin': '*',
-      });
-      res.end(filtered);
-      return;
-    }
     if (p === '/resolve') {
       sendJsonCacheable(res, 200, { code: 1, msg: 'ok', url: media.toString(), name }, { sMaxAge: 300, maxAge: 30 });
       return;
     }
-    res.writeHead(302, {
-      Location: media.toString(),
-      // 同一集的解析地址在采集侧很稳定，边缘缓存 1 小时，避免每次开播都回源解析。
-      // r=1（客户端强刷）不缓存，保证拿到最新地址。
-      'Cache-Control': refresh
-        ? 'no-store'
-        : 'public, max-age=600, s-maxage=3600, stale-while-revalidate=7200',
-      'Access-Control-Allow-Origin': '*',
-    });
-    res.end();
+    // play.m3u8 默认输出本站签名代理清单（与 /watch.m3u8 一致）：播放器只接触本站
+    // 域名，不再 302 暴露上游直链。清单内含广告分片过滤；分片代理 /vod-seg 遇
+    // 403/429 限流时仍自动 302 直连兜底，可播性优先。
+    const secret = await liveSegSecret();
+    try {
+      const text = await fetchVodPlaylist(media.toString(), base, secret);
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+        'Content-Length': Buffer.byteLength(text),
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(text);
+    } catch (error) {
+      fail(error.status || 502, error);
+    }
     return;
   }
 
