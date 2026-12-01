@@ -96,9 +96,12 @@ export class CatalogStore {
         always INTEGER NOT NULL DEFAULT 0,
         enabled INTEGER NOT NULL DEFAULT 1,
         entry_count INTEGER NOT NULL DEFAULT 0,
+        payload TEXT NOT NULL DEFAULT '',
         updated_at INTEGER NOT NULL
       );
     `);
+    // 兼容已建表的老库：payload 用于保存内联 M3U 文本（url 为空时回放它）
+    try { this.db.exec("ALTER TABLE live_custom_sources ADD COLUMN payload TEXT NOT NULL DEFAULT ''"); } catch { /* 已存在 */ }
     this.getVodStatement = this.db.prepare('SELECT * FROM vods WHERE vod_id = ?');
     this.getQueryStatement = this.db.prepare('SELECT * FROM queries WHERE query_key = ?');
     this.saveQueryStatement = this.db.prepare(`
@@ -316,22 +319,27 @@ export class CatalogStore {
 
   // ---- 后台自定义直播源 ----
   listCustomLiveSources() {
-    return this.db.prepare('SELECT * FROM live_custom_sources ORDER BY id ASC').all();
+    // 不返回 payload（可能是整份 M3U 文本），后台列表只需要元信息
+    return this.db.prepare(
+      'SELECT id, name, url, always, enabled, entry_count, updated_at FROM live_custom_sources ORDER BY id ASC'
+    ).all();
   }
 
-  addCustomLiveSource({ name, url, always = 0, entry_count = 0 }) {
+  addCustomLiveSource({ name, url, always = 0, entry_count = 0, payload = '' }) {
     const now = Date.now();
     const cleanName = String(name || '').trim();
     const cleanUrl = String(url || '').trim();
+    const cleanPayload = String(payload || '');
     const existing = this.db.prepare('SELECT id FROM live_custom_sources WHERE name = ?').get(cleanName);
     if (existing) {
-      this.db.prepare(`UPDATE live_custom_sources SET url=?, always=?, entry_count=?, updated_at=? WHERE id=?`)
-        .run(cleanUrl, always ? 1 : 0, entry_count, now, existing.id);
+      // 重新导入同一名称时：重置为启用并覆盖内容
+      this.db.prepare(`UPDATE live_custom_sources SET url=?, always=?, enabled=1, entry_count=?, payload=?, updated_at=? WHERE id=?`)
+        .run(cleanUrl, always ? 1 : 0, entry_count, cleanPayload, now, existing.id);
       return this.db.prepare('SELECT * FROM live_custom_sources WHERE id = ?').get(existing.id);
     }
     const info = this.db.prepare(
-      `INSERT INTO live_custom_sources (name, url, always, enabled, entry_count, updated_at) VALUES (?,?,?,1,?,?)`
-    ).run(cleanName, cleanUrl, always ? 1 : 0, entry_count, now);
+      `INSERT INTO live_custom_sources (name, url, always, enabled, entry_count, payload, updated_at) VALUES (?,?,?,1,?,?,?)`
+    ).run(cleanName, cleanUrl, always ? 1 : 0, entry_count, cleanPayload, now);
     return this.db.prepare('SELECT * FROM live_custom_sources WHERE id = ?').get(Number(info.lastInsertRowid));
   }
 
@@ -339,8 +347,8 @@ export class CatalogStore {
     const row = this.db.prepare('SELECT * FROM live_custom_sources WHERE id = ?').get(Number(id));
     if (!row) return null;
     const merged = { ...row, ...patch, id: row.id, updated_at: Date.now() };
-    this.db.prepare(`UPDATE live_custom_sources SET name=?, url=?, always=?, enabled=?, entry_count=?, updated_at=? WHERE id=?`)
-      .run(merged.name, merged.url, merged.always, merged.enabled, merged.entry_count, merged.updated_at, merged.id);
+    this.db.prepare(`UPDATE live_custom_sources SET name=?, url=?, always=?, enabled=?, entry_count=?, payload=?, updated_at=? WHERE id=?`)
+      .run(merged.name, merged.url, merged.always, merged.enabled, merged.entry_count, merged.payload || '', merged.updated_at, merged.id);
     return this.db.prepare('SELECT * FROM live_custom_sources WHERE id = ?').get(merged.id);
   }
 
@@ -351,8 +359,8 @@ export class CatalogStore {
 
   getEnabledCustomLiveSources() {
     return this.db.prepare(
-      'SELECT name, url, always FROM live_custom_sources WHERE enabled = 1 ORDER BY id ASC'
-    ).all().map((r) => ({ name: r.name, url: r.url, always: Boolean(r.always) }));
+      'SELECT name, url, always, payload FROM live_custom_sources WHERE enabled = 1 ORDER BY id ASC'
+    ).all().map((r) => ({ name: r.name, url: r.url, always: Boolean(r.always), payload: r.payload || '' }));
   }
 
   close() {

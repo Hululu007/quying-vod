@@ -20,7 +20,9 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const TIMEOUT_MS = Number(process.env.TIMEOUT_MS || 4000);
 const CONCURRENCY = Number(process.env.CONCURRENCY || 16);
 const VIA = (process.argv.find((a) => a.startsWith('--via=')) || '').slice(6).replace(/\/$/, '');
-const GROUP_FILTER = (process.env.GROUPS || '').trim(); // 'weishi' / 'defang' / '' 全部
+// 'weishi' / 'defang' / '' 全部；把 all/* 之类的占位值统一视为「全部」
+const RAW_GROUPS = (process.env.GROUPS || '').trim().toLowerCase();
+const GROUP_FILTER = ['', 'all', '*'].includes(RAW_GROUPS) ? '' : RAW_GROUPS;
 // MERGE=1：在已有清单基础上追加本轮探测到的新线路（每台最多 3 条），用于「直连 + 代理」两轮互补。
 const MERGE = String(process.env.MERGE || '') === '1';
 

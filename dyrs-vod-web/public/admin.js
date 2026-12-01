@@ -748,7 +748,7 @@
           el('input', { type: 'checkbox', id: 'liveSrcAlways' }),
           '优先播放（always）',
         ]),
-        el('button', { class: 'btn primary', type: 'submit' }, '导入并探测'),
+        el('button', { class: 'btn', type: 'submit' }, '导入并探测'),
       ]),
       el('p', { class: 'form-error hidden', id: 'liveImportErr' }),
       el('div', { class: 'live-import-result hidden', id: 'liveImportResult' }),
@@ -769,18 +769,18 @@
     // 已有自定义源列表
     const sourceListHost = el('div', { class: 'panel-card' }, [
       el('h3', {}, '已添加的自定义源'),
-      el('div', { id: 'liveSourceList' }, ...(status.list.length ? [] : [el('p', { class: 'desc muted' }, '暂无自定义源')])),
+      el('div', { id: 'liveSourceList' }, status.list.length ? '' : el('div', { class: 'empty' }, '暂无自定义源')),
     ]);
 
     // 当前快照概览
     const snapshotCard = el('div', { class: 'panel-card' }, [
       el('h3', {}, '当前直播快照'),
       el('p', { class: 'desc' }, status.snapshot
-        ? `共 ${status.snapshot.total} 个频道，分布：${(status.snapshot.groups || []).map((g) => `${g.group}=${g.count}`).join(' / ') || '无分组'}`
-        : '快照未就绪，首次请求会自动采集'),
+        ? `共 ${status.snapshot.total} 个频道，分布：${(status.snapshot.groups || []).map((g) => `${g.group}=${g.count}`).join(' / ') || '无分组'}${status.snapshot.stale ? '（部分源不可用，展示的是兜底快照）' : ''}`
+        : '暂无快照：打开前台直播页或等待定时任务采集后自动生成。'),
       status.snapshot
         ? el('div', { class: 'row' }, (status.snapshot.sources || []).map((s) =>
-            el('span', { class: `tag ${s.ok ? 'ok' : 'bad'}` }, `${s.name} ${s.ok ? s.count + '条' : '失败'}`)
+            el('span', { class: `badge ${s.ok ? 'on' : 'disabled'}` }, `${s.name} ${s.ok ? s.count + '条' : (s.error || '失败')}`)
           ))
         : el('span', { class: 'muted' }, '—'),
     ]);
@@ -796,28 +796,27 @@
       const host = document.getElementById('liveSourceList');
       clear(host);
       if (!s.list.length) {
-        host.appendChild(el('p', { class: 'desc muted' }, '暂无自定义源'));
+        host.appendChild(el('div', { class: 'empty' }, '暂无自定义源'));
         return;
       }
-      const table = el('table', { class: 'data-table' }, [
+      host.appendChild(el('div', { class: 'table-wrap' }, el('table', { class: 'data' }, [
         el('thead', {}, [
-          el('tr', {}, ['ID', '名称', 'URL', 'Always', '启用', '频道数', '更新时间', '操作'].map((h) => el('th', {}, h))),
+          el('tr', {}, ['ID', '名称', 'URL', '优先', '启用', '频道数', '更新时间', '操作'].map((h) => el('th', {}, h))),
         ]),
         el('tbody', {}, ...s.list.map((row) => el('tr', {}, [
           el('td', {}, row.id),
           el('td', {}, row.name),
-          el('td', {}, el('code', {}, row.url.length > 60 ? row.url.slice(0, 60) + '…' : row.url)),
-          el('td', {}, row.always ? '✓' : '—'),
-          el('td', {}, row.enabled ? '✓' : '—'),
+          el('td', {}, el('span', { class: 'code' }, row.url ? (row.url.length > 60 ? row.url.slice(0, 60) + '…' : row.url) : '(内联文本)')),
+          el('td', {}, el('span', { class: `badge ${row.always ? 'on' : 'off'}` }, row.always ? '优先' : '普通')),
+          el('td', {}, el('span', { class: `badge ${row.enabled ? 'on' : 'disabled'}` }, row.enabled ? '启用' : '停用')),
           el('td', {}, row.entry_count),
           el('td', {}, new Date(row.updated_at).toLocaleString()),
-          el('td', {}, [
-            el('button', { class: 'btn sm', onclick: () => toggleEnable(row) }, row.enabled ? '停用' : '启用'),
-            el('button', { class: 'btn sm danger', onclick: () => deleteSource(row) }, '删除'),
-          ]),
+          el('td', {}, el('div', { class: 'actions' }, [
+            el('button', { class: 'btn small ghost', onclick: () => toggleEnable(row) }, row.enabled ? '停用' : '启用'),
+            el('button', { class: 'btn small danger', onclick: () => deleteSource(row) }, '删除'),
+          ])),
         ]))),
-      ]);
-      host.appendChild(table);
+      ])));
     }
 
     async function toggleEnable(row) {
@@ -849,9 +848,9 @@
         const res = await api('/api/admin/live/sources', { method: 'POST', body: payload });
         resultEl.classList.remove('hidden');
         resultEl.innerHTML = `
-          <p><strong>导入成功</strong> · 可达 ${res.aliveCount}/${res.totalEntries} 条</p>
-          <p class="desc">死链（${res.deadCount}）已剔除；新源已注入下次快照采集。</p>
-          ${res.alive.slice(0, 5).map((a) => `<code>${escapeHtml(a.name)}</code> — ${escapeHtml(a.url.slice(0, 60))}`).join('<br>')}
+          <p><strong>导入成功</strong> · 可达 ${res.aliveCount}/${res.totalEntries} 条（未验证 ${res.untestedCount || 0} 条已保留）</p>
+          <p class="desc">死链（${res.deadCount}）已剔除；新源将在下次打开直播页时生效。</p>
+          ${(res.alive || []).slice(0, 5).map((a) => `<code>${escapeHtml(a.name)}</code> — ${escapeHtml(String(a.url).slice(0, 60))}`).join('<br>')}
         `;
         await refreshSources();
         toast('导入成功');

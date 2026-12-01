@@ -196,8 +196,11 @@ const SCHEMA = [
      always SMALLINT NOT NULL DEFAULT 0,
      enabled SMALLINT NOT NULL DEFAULT 1,
      entry_count INTEGER NOT NULL DEFAULT 0,
+     payload TEXT NOT NULL DEFAULT '',
      updated_at BIGINT NOT NULL
    )`,
+  // 兼容已建表的老库
+  `ALTER TABLE live_custom_sources ADD COLUMN IF NOT EXISTS payload TEXT NOT NULL DEFAULT ''`,
 ];
 
 function connectionUrl(env = process.env) {
@@ -540,19 +543,23 @@ export class PgCatalogStore {
 
   // ---- 后台自定义直播源 ----
   async listCustomLiveSources() {
-    const { rows } = await this.pool.query('SELECT * FROM live_custom_sources ORDER BY id ASC');
+    // 不返回 payload（可能是整份 M3U 文本），后台列表只需要元信息
+    const { rows } = await this.pool.query(
+      'SELECT id, name, url, always, enabled, entry_count, updated_at FROM live_custom_sources ORDER BY id ASC'
+    );
     return rows;
   }
 
-  async addCustomLiveSource({ name, url, always = 0, entry_count = 0 }) {
+  async addCustomLiveSource({ name, url, always = 0, entry_count = 0, payload = '' }) {
     const now = Date.now();
     const { rows } = await this.pool.query(
-      `INSERT INTO live_custom_sources (name, url, always, enabled, entry_count, updated_at)
-       VALUES ($1, $2, $3, 1, $4, $5)
+      `INSERT INTO live_custom_sources (name, url, always, enabled, entry_count, payload, updated_at)
+       VALUES ($1, $2, $3, 1, $4, $5, $6)
        ON CONFLICT (name) DO UPDATE SET url = EXCLUDED.url, always = EXCLUDED.always,
-         entry_count = EXCLUDED.entry_count, updated_at = EXCLUDED.updated_at
+         enabled = 1, entry_count = EXCLUDED.entry_count, payload = EXCLUDED.payload,
+         updated_at = EXCLUDED.updated_at
        RETURNING *`,
-      [String(name || '').trim(), String(url || '').trim(), always ? 1 : 0, entry_count, now]
+      [String(name || '').trim(), String(url || '').trim(), always ? 1 : 0, entry_count, String(payload || ''), now]
     );
     return rows[0] || null;
   }
@@ -562,9 +569,9 @@ export class PgCatalogStore {
     if (!row) return null;
     const merged = { ...row, ...patch, id: row.id, updated_at: Date.now() };
     const { rows } = await this.pool.query(
-      `UPDATE live_custom_sources SET name=$1, url=$2, always=$3, enabled=$4, entry_count=$5, updated_at=$6
-       WHERE id=$7 RETURNING *`,
-      [merged.name, merged.url, merged.always, merged.enabled, merged.entry_count, merged.updated_at, merged.id]
+      `UPDATE live_custom_sources SET name=$1, url=$2, always=$3, enabled=$4, entry_count=$5, payload=$6, updated_at=$7
+       WHERE id=$8 RETURNING *`,
+      [merged.name, merged.url, merged.always, merged.enabled, merged.entry_count, merged.payload || '', merged.updated_at, merged.id]
     );
     return rows[0] || null;
   }
@@ -575,8 +582,8 @@ export class PgCatalogStore {
   }
 
   async getEnabledCustomLiveSources() {
-    const { rows } = await this.pool.query('SELECT name, url, always FROM live_custom_sources WHERE enabled = 1 ORDER BY id ASC');
-    return rows.map((r) => ({ name: r.name, url: r.url, always: Boolean(r.always) }));
+    const { rows } = await this.pool.query('SELECT name, url, always, payload FROM live_custom_sources WHERE enabled = 1 ORDER BY id ASC');
+    return rows.map((r) => ({ name: r.name, url: r.url, always: Boolean(r.always), payload: r.payload || '' }));
   }
 
   async close() {

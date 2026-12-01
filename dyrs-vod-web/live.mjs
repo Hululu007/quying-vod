@@ -414,22 +414,32 @@ export class LiveCollector {
         }
       }
     }
-    // 后台自定义源（DB live_custom_sources）：always 者也注入到远端源之前
+    // 后台自定义源（DB live_custom_sources）
+    // url 为 http(s) 时优先实时拉取；失败或没有 url（内联文本）时回退到入库的 payload。
+    // always=1 的线路排在远端源之前（优先级最高），其余排在远端源之后。
+    const deferredCustom = [];
     if (this.loadCustomSources) {
       let customList = [];
       try { customList = await this.loadCustomSources(); } catch {}
       for (const src of customList) {
-        try {
-          const text = await this.fetchText(src.url);
-          const rows = parseM3U(text, src.name);
-          if (rows.length) {
-            if (src.always) entries.push(...rows);
-            else entries.push(...rows); // 非 always 也允许，但排在远端源之后
-            sources.push({ name: `自定义-${src.name}`, url: src.url, ok: true, count: rows.length, custom: true, always: Boolean(src.always) });
-          }
-        } catch (error) {
-          sources.push({ name: `自定义-${src.name}`, url: src.url, ok: false, count: 0, error: String((error && error.message) || error).trim(), custom: true });
+        let text = '';
+        let via = '';
+        if (/^https?:\/\//i.test(src.url || '')) {
+          try { text = await this.fetchText(src.url); via = 'url'; } catch { text = ''; }
         }
+        if (!text && src.payload) { text = src.payload; via = 'payload'; }
+        if (!text) {
+          sources.push({ name: `自定义-${src.name}`, url: src.url || '(内联文本)', ok: false, count: 0, error: '清单为空或拉取失败', custom: true });
+          continue;
+        }
+        const rows = parseM3U(text, src.name);
+        if (!rows.length) {
+          sources.push({ name: `自定义-${src.name}`, url: src.url || '(内联文本)', ok: false, count: 0, error: '无可分类频道', custom: true });
+          continue;
+        }
+        if (src.always) entries.push(...rows);
+        else deferredCustom.push(...rows);
+        sources.push({ name: `自定义-${src.name}`, url: src.url || '(内联文本)', ok: true, count: rows.length, custom: true, always: Boolean(src.always), via });
       }
     }
     // 串行采集：源在 DEFAULT_LIVE_SOURCES 里的顺序 = 线路优先级
@@ -485,6 +495,8 @@ export class LiveCollector {
         }
       }
     }
+    // 非 always 的自定义源排在所有远端源之后（线路优先级最低）
+    if (deferredCustom.length) entries.push(...deferredCustom);
     if (!entries.length) throw new Error('所有直播清单源暂不可用');
     const channels = mergeLiveChannels(entries);
     const groups = LIVE_GROUP_NAMES.map((name) => ({ id: name, name, count: channels.filter((channel) => channel.group === name).length })).filter((group) => group.count > 0);
@@ -497,8 +509,18 @@ export class LiveCollector {
     };
   }
 
+  // 后台增删改自定义源后调用：丢弃内存快照，并跳过下一次的「读库快照」，
+  // 保证新配置能立刻体现在下一轮采集里（否则会命中库里 24h 内的旧快照）。
+  invalidate() {
+    this.snapshot = null;
+    this.retryAfter = 0;
+    this.skipPersistedOnce = true;
+  }
+
   async getSnapshot({ force = false } = {}) {
     const now = Date.now();
+    const skipPersisted = this.skipPersistedOnce === true;
+    this.skipPersistedOnce = false;
     if (!force && this.snapshot) {
       if (this.ttl > 0 && now - Date.parse(this.snapshot.updatedAt) < this.ttl) return this.snapshot;
       if (now < this.retryAfter) return { ...this.snapshot, stale: true };
@@ -506,7 +528,7 @@ export class LiveCollector {
     if (this.inflight) return this.inflight;
     this.inflight = (async () => {
       // 冷启动先读库内快照：TTL 内直接命中，过期也先留作兜底（采集失败时按 stale 返回）。
-      if (!this.snapshot && this.loadPersisted) {
+      if (!this.snapshot && this.loadPersisted && !skipPersisted) {
         try {
           const persisted = await this.loadPersisted();
           if (persisted && Array.isArray(persisted.channels) && persisted.channels.length) {

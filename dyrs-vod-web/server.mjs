@@ -6,8 +6,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_LIVE_SOURCES, LIVE_EPG_URL, LIVE_GROUP_NAMES, LiveCollector, buildLiveM3U, queryLiveChannels, readLocalLiveSources } from './live.mjs';
-import { probeWithRetry, parseLivePlaylist } from './tools/refresh-live-sources.mjs';
+import { DEFAULT_LIVE_SOURCES, LIVE_EPG_URL, LIVE_GROUP_NAMES, LiveCollector, buildLiveM3U, parseM3U, queryLiveChannels, readLocalLiveSources } from './live.mjs';
 import { isWorkers, ENV, httpGetText as runtimeGetText, readAssetText } from './runtime.mjs';
 
 // Workers 打包后 import.meta.url 可能为空，这里给出可用的兜底目录。
@@ -568,7 +567,7 @@ const liveCollector = new LiveCollector({
   loadLocalSources: loadLocalLiveSources,
   // 后台自定义直播源（DB live_custom_sources）：LiveCollector.collect() 会在本地常驻源之后、远端源之前读取它们
   loadCustomSources: async () => {
-    const store = getStore().catalogStore;
+    const store = STORES.catalogStore;
     if (!store || typeof store.getEnabledCustomLiveSources !== 'function') return [];
     try { return await store.getEnabledCustomLiveSources(); } catch { return []; }
   },
@@ -1098,29 +1097,28 @@ function pageMemSet(key, value, ttl) {
   PAGE_MEM.set(key, { value, exp: Date.now() + Math.min(Math.max(ttl, 60000), PAGE_MEM_MAX) });
 }
 
-// 行是否精简（list 缺 vod_pic/vod_content 等核心字段 → 上游 ac=detail 未补全）。
-function rowIsSlim(row) {
-  if (!row || typeof row !== 'object') return true;
-  return !Object.prototype.hasOwnProperty.call(row, 'vod_pic')
-    || !Object.prototype.hasOwnProperty.call(row, 'vod_content')
-    || !Object.prototype.hasOwnProperty.call(row, 'vod_actor');
+// 上游 ac=list 精简行：详情未补全时没有海报。这里只看 vod_pic（页面最直观的缺失信号），
+// 且要求抽样行「全部」缺海报才判定整页精简，避免个别影片本身无海报导致反复重拉。
+function rowHasPoster(row) {
+  return Boolean(row && typeof row === 'object' && row.vod_pic && String(row.vod_pic).trim());
 }
 function listIsSlim(list) {
   if (!Array.isArray(list) || !list.length) return false;
-  // 抽样前 3 行，只要有 2 行以上精简就算整页精简
-  const sample = list.slice(0, 3);
-  return sample.filter(rowIsSlim).length >= 2;
+  return list.slice(0, 5).every((row) => !rowHasPoster(row));
 }
 function cachedIsSlim(cached) {
   return listIsSlim(cached && cached.value && cached.value.list);
 }
 
 async function catalogQuery(key, ttl, loader, localLoader) {
+  // 只有片库列表（list:/search）需要「精简行」兜底；频道池/榜单等键不参与，
+  // 避免个别本来就没海报的条目导致反复回源。
+  const guardSlim = key.startsWith('list:') || key.startsWith('search:');
   const memo = pageMemGet(key);
-  if (memo && !listIsSlim(memo.value?.list)) return memo;
+  if (memo && !(guardSlim && listIsSlim(memo.list))) return memo;
   const cached = await readCatalogQuery(key);
   if (cached) {
-    const slimCached = cachedIsSlim(cached);
+    const slimCached = guardSlim && cachedIsSlim(cached);
     if (!slimCached && !cached.stale) return cached.value;
     // Serverless 实例在响应结束后随时会被回收，后台刷新往往来不及落库。
     // 代价是过期后的第一次请求要同步刷新，但能保证采集结果必定写入数据库。
@@ -2421,12 +2419,27 @@ async function handleAdmin(req, res, p, url) {
     const store = STORES.catalogStore;
     const dbAvailable = store && typeof store.listCustomLiveSources === 'function';
 
-    // GET /api/admin/live/status — 快照状态 + 后台源列表（不入库时也能返回快照）
+    // GET /api/admin/live/status — 快照状态 + 后台源列表
+    // 注意：这里只读内存/数据库里的现有快照，不触发采集，免得后台页面等整轮抓取（可能 30s+）。
     if (p === '/api/admin/live/status' && method === 'GET') {
-      let snapshot = null;
-      try { snapshot = await liveCollector.getSnapshot({ force: false }); } catch {}
+      let snapshot = liveCollector.snapshot || null;
+      if (!snapshot && dbAvailable && typeof store.loadLiveSnapshot === 'function') {
+        try { snapshot = await store.loadLiveSnapshot(); } catch {}
+      }
       const list = dbAvailable ? (await store.listCustomLiveSources()) : [];
-      const out = { ok: true, snapshot, list };
+      const out = {
+        ok: true,
+        snapshot: snapshot
+          ? {
+            total: (snapshot.channels || []).length,
+            updatedAt: snapshot.updatedAt,
+            stale: Boolean(snapshot.stale),
+            groups: (snapshot.groups || []).map((g) => ({ group: g.name || g.id, count: g.count })),
+            sources: (snapshot.sources || []).map((s) => ({ name: s.name, ok: Boolean(s.ok), count: s.count || 0, error: s.error || '' })),
+          }
+          : null,
+        list,
+      };
       if (!dbAvailable) out.warning = '后台未启用：数据库不可用（DISABLE_DB=1 或 SQLite/pg 初始化失败）';
       sendJson(res, 200, out);
       return;
@@ -2449,58 +2462,77 @@ async function handleAdmin(req, res, p, url) {
       const always = body.always ? 1 : 0;
       if (!name) { sendJson(res, 400, { ok: false, error: '名称必填' }); return; }
       if (!url && !text) { sendJson(res, 400, { ok: false, error: 'URL 或 M3U 文本二选一' }); return; }
+      if (url && isPrivateEndpoint(url)) { sendJson(res, 400, { ok: false, error: '不支持内网 / 本机地址' }); return; }
 
+      // 1) 取清单文本：粘贴优先；否则由服务端拉取
       let playlistText = text;
       if (!playlistText) {
-        try {
-          playlistText = await httpGetText(url, {
-            headers: { 'User-Agent': UA, Accept: 'application/x-mpegURL,*/*', 'Accept-Encoding': 'identity' },
-            timeout: 8000, deadline: Date.now() + 8000, followRedirects: true,
-          });
-          if (!playlistText || !playlistText.includes('#EXTM3U')) throw new Error('上游未返回有效 M3U');
-        } catch (error) {
-          sendJson(res, 502, { ok: false, error: `拉取清单失败：${(error && error.message) || error}` });
+        const r = await httpGetText(url, {
+          headers: { 'User-Agent': UA, Accept: 'application/x-mpegURL,*/*', 'Accept-Encoding': 'identity' },
+          timeout: 8000, deadline: Date.now() + 8000, followRedirects: true,
+        });
+        if (r.error || r.status < 200 || r.status >= 300 || !r.body) {
+          sendJson(res, 502, { ok: false, error: `拉取清单失败：${r.error || `HTTP ${r.status}`}` });
           return;
         }
+        playlistText = r.body.toString('utf8');
+      }
+      if (!/#EXTM3U|#EXTINF/i.test(playlistText)) {
+        sendJson(res, 400, { ok: false, error: '内容不是有效的 M3U 清单（缺少 #EXTM3U / #EXTINF）' });
+        return;
       }
 
-      const parsed = parseLivePlaylist(playlistText);
-      const totalEntries = parsed.entries.length;
+      // 2) 解析（只保留央视/卫视/地方台等可分类频道）
+      const rows = parseM3U(playlistText, name);
+      if (!rows.length) {
+        sendJson(res, 400, { ok: false, error: '未识别到可分类频道（仅支持央视 / 卫视 / 地方台）' });
+        return;
+      }
+      const totalEntries = rows.length;
 
-      // 并发探测每条线路（最多 3 秒，1 次重试），死链剔除
-      const probeResults = [];
-      const probeLimit = Math.min(parsed.entries.length, 200); // 最多探测 200 条防滥用
-      const probeConcurrency = 6;
+      // 3) 探测：最多 40 条、并发 8、总预算 15s；超出预算的标记为「未验证」并保留
+      const probeTargets = rows.slice(0, 40);
+      const probeDeadline = Date.now() + 15000;
+      const verdict = new Map();
+      let cursor = 0;
+      await Promise.all(Array.from({ length: 8 }, async () => {
+        while (cursor < probeTargets.length && Date.now() < probeDeadline) {
+          const row = probeTargets[cursor++];
+          verdict.set(row.url, await probeLiveUrl(row.url, 3500));
+        }
+      }));
       const alive = [];
       const dead = [];
-      const queue = parsed.entries.slice(0, probeLimit);
-      let idx = 0;
-      const workers = [];
-      for (let w = 0; w < probeConcurrency; w++) {
-        workers.push((async () => {
-          while (idx < queue.length) {
-            const i = idx++;
-            const entry = queue[i];
-            const ok = await probeWithRetry(entry.url, { timeout: 4000, retries: 1 });
-            probeResults.push({ name: entry.inf.name, url: entry.url, ok });
-            if (ok) alive.push({ name: entry.inf.name, url: entry.url });
-            else dead.push({ name: entry.inf.name, url: entry.url });
-          }
-        })());
+      const untested = [];
+      for (const row of rows) {
+        const v = verdict.get(row.url);
+        if (v === true) alive.push(row);
+        else if (v === false) dead.push(row);
+        else untested.push(row);
       }
-      await Promise.all(workers);
+      // 死链直接丢弃；未验证的保留（可能只是本轮预算用尽）
+      const keep = [...alive, ...untested];
+      if (!keep.length) {
+        sendJson(res, 422, { ok: false, error: `清单内 ${totalEntries} 条线路全部不可达` });
+        return;
+      }
 
-      // 存库（entry_count = 活条数）
+      // 4) 入库：url 用于后续实时刷新；payload 作为上游失效时的兜底回放
       const saved = await store.addCustomLiveSource({
-        name, url: url || `inline:${name}`, always, entry_count: alive.length,
+        name,
+        url,
+        always,
+        entry_count: alive.length,
+        payload: buildLivePayload(keep),
       });
-
-      // 强制刷新快照（让新源生效）
-      try { await liveCollector.getSnapshot({ force: true }); } catch {}
+      // 让下一次直播快照重新采集（不在后台接口里同步等整轮采集，避免请求超时）
+      liveCollector.invalidate();
 
       sendJson(res, 200, {
-        ok: true, saved, totalEntries, aliveCount: alive.length, deadCount: dead.length,
-        alive: alive.slice(0, 20), dead: dead.slice(0, 10),
+        ok: true, saved, totalEntries,
+        aliveCount: alive.length, deadCount: dead.length, untestedCount: untested.length,
+        alive: alive.slice(0, 20).map((r) => ({ name: r.name, url: r.url })),
+        dead: dead.slice(0, 10).map((r) => ({ name: r.name, url: r.url })),
       });
       return;
     }
@@ -2513,7 +2545,7 @@ async function handleAdmin(req, res, p, url) {
       const body = await readJsonBody(req);
       if (body.delete) {
         const n = await store.deleteCustomLiveSource(id);
-        try { await liveCollector.getSnapshot({ force: true }); } catch {}
+        liveCollector.invalidate();
         sendJson(res, 200, { ok: true, deleted: n });
         return;
       }
@@ -2523,7 +2555,7 @@ async function handleAdmin(req, res, p, url) {
       if (body.url) patch.url = String(body.url).trim();
       if (body.name) patch.name = String(body.name).trim();
       const updated = await store.updateCustomLiveSource(id, patch);
-      try { await liveCollector.getSnapshot({ force: true }); } catch {}
+      liveCollector.invalidate();
       sendJson(res, updated ? 200 : 404, { ok: Boolean(updated), updated });
       return;
     }
@@ -2531,14 +2563,22 @@ async function handleAdmin(req, res, p, url) {
     // POST /api/admin/live/pick — 触发 B 层：GitHub Actions workflow_dispatch 或本地直接跑
     if (p === '/api/admin/live/pick' && method === 'POST') {
       const body = await readJsonBody(req);
-      const group = body.group || 'all';
+      const rawGroup = String(body.group || 'all');
+      // 本地脚本约定：GROUPS 为空串 = 全部（'all' 归一化），否则只跑指定分组
+      const scriptGroup = ['', 'all', '*'].includes(rawGroup) ? '' : rawGroup;
+      // workflow_dispatch 的 choice 输入只接受枚举值，不能传空串
+      const actionGroup = ['weishi', 'defang'].includes(rawGroup) ? rawGroup : 'all';
       if (body.run_now) {
-        // 本地直接跑（仅 Node 环境可用；Worker 上会报 ESM import 失败）
+        // 本地/自有 Node 进程直接跑；Vercel / Worker 上没有 tools 目录或不允许子进程时给出明确提示
+        if (isWorkers || ENV.VERCEL) {
+          sendJson(res, 400, { ok: false, error: '当前运行环境不支持本机执行，请改用 GitHub Actions 触发' });
+          return;
+        }
         try {
           const { spawn } = await import('node:child_process');
           const proc = spawn(process.execPath, ['tools/pick-live-sources.mjs'], {
             cwd: __dirname, stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env, GROUPS: group, CONCURRENCY: '16' },
+            env: { ...process.env, GROUPS: scriptGroup, CONCURRENCY: '16' },
           });
           const out = [];
           proc.stdout.on('data', (d) => out.push(String(d)));
@@ -2550,9 +2590,9 @@ async function handleAdmin(req, res, p, url) {
         }
         return;
       }
-      // GitHub Actions 路线
-      const token = process.env.GITHUB_TOKEN || process.env.GITHUB_PAT;
-      const repo = process.env.GITHUB_REPO || 'quying-vod';
+      // GitHub Actions 路线（owner/repo 需为完整名，如 ly194589/quying-vod）
+      const token = ENV.GITHUB_TOKEN || ENV.GITHUB_PAT;
+      const repo = String(ENV.GITHUB_REPO || 'ly194589/quying-vod').replace(/^\/+|\/+$/g, '');
       if (!token) { sendJson(res, 400, { ok: false, error: '未配置 GITHUB_TOKEN 环境变量' }); return; }
       try {
         const repoResp = await fetch(`https://api.github.com/repos/${repo}`, {
@@ -2564,7 +2604,7 @@ async function handleAdmin(req, res, p, url) {
         const dispatch = await fetch(`https://api.github.com/repos/${owner}/${repoJson.name}/actions/workflows/live-pick.yml/dispatches`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ref: 'main', inputs: { group } }),
+          body: JSON.stringify({ ref: 'main', inputs: { group: actionGroup } }),
         });
         sendJson(res, dispatch.ok ? 200 : 502, { ok: dispatch.ok, status: dispatch.status });
       } catch (error) {
@@ -2578,6 +2618,52 @@ async function handleAdmin(req, res, p, url) {
     console.error('[admin]', (error && error.message) || error);
     sendJson(res, 400, { ok: false, error: adminErrorText(error) || '后台操作失败，请稍后重试' });
   }
+}
+
+// 后台导入直播源属于「用户可控 URL」，做基础 SSRF 防护：拒绝本机/内网/保留地址。
+function isPrivateEndpoint(target) {
+  let host = '';
+  try { host = new URL(String(target)).hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch { return true; }
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  }
+  if (host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80')) return true;
+  return false;
+}
+
+// 导入自定义直播源时的单条线路探测：只判断能否拿到 HLS/M3U 响应，返回布尔值。
+async function probeLiveUrl(target, timeout = 4000) {
+  if (isPrivateEndpoint(target)) return false;
+  try {
+    const r = await httpGetText(target, {
+      headers: { 'User-Agent': UA, Accept: 'application/x-mpegURL,application/vnd.apple.mpegurl,video/*,*/*', 'Accept-Encoding': 'identity' },
+      timeout,
+      deadline: Date.now() + timeout,
+      followRedirects: true,
+    });
+    if (r.error || r.status < 200 || r.status >= 400 || !r.body) return false;
+    const body = r.body.toString('utf8').slice(0, 2048).replace(/^\uFEFF/, '');
+    return /#EXTM3U|#EXTINF|#EXT-X-/i.test(body);
+  } catch { return false; }
+}
+
+// 把已解析的频道行重新序列化为 M3U 文本，供内联/兜底回放。
+function buildLivePayload(rows) {
+  const attr = (v) => String(v || '').replace(/["\r\n]/g, ' ').trim();
+  const lines = ['#EXTM3U'];
+  for (const r of rows) {
+    lines.push(`#EXTINF:-1 tvg-id="${attr(r.tvgId)}" tvg-logo="${attr(r.logo)}" group-title="${attr(r.group)}",${r.name}`);
+    lines.push(r.url);
+  }
+  return `${lines.join('\n')}\n`;
 }
 
 // 请求处理主体：既供 Node http.createServer 使用，也由 requestHandler 在 Workers 中调用。

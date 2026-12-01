@@ -205,6 +205,27 @@ table.data tr:hover td { background: rgba(255, 255, 255, 0.02); }
 
 .empty { text-align: center; padding: 30px; color: var(--text-dim); font-size: 13px; }
 
+/* ---- 直播源管理 ---- */
+.live-import-result,
+.live-pick-output {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-soft);
+  font-size: 13px;
+  line-height: 1.7;
+  word-break: break-all;
+}
+.live-import-result code { color: #ffd28a; }
+.live-pick-output {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
+
 /* ---- Toast ---- */
 .toast {
   position: fixed;
