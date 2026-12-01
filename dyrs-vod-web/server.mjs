@@ -2163,6 +2163,19 @@ async function publicDetailPayload(rows, base, withPlay) {
   };
 }
 
+// 授权模式下把卡密拼进返回的播放地址：TVBox 等第三方客户端请求绝对播放地址时
+// 不会透传 api 的 ?code=，不带卡密会被 401 拦截；非授权模式不拼，避免卡密泄露。
+function withCardOnPlay(payload, code) {
+  if (!REQUIRE_CARD || !code || !payload || !Array.isArray(payload.list)) return payload;
+  const suffix = `&code=${encodeURIComponent(code)}`;
+  for (const item of payload.list) {
+    if (!item || typeof item.vod_play_url !== 'string' || !item.vod_play_url.includes('/play.m3u8?')) continue;
+    item.vod_play_url = item.vod_play_url.replace(/\/play\.m3u8\?[^#$]+/g, (link) =>
+      link.includes('code=') ? link : link + suffix);
+  }
+  return payload;
+}
+
 // ---- 手动影片与采集任务 ----
 const COLLECT_CATS = ['', '1', '2', '3', '4', '5', '6', '7'];
 const COLLECT_MAX_PAGES = 6;
@@ -3447,7 +3460,7 @@ async function handleRequest(req, res) {
         return;
       }
       const rows = await fetchDetail(ids);
-      sendJsonCacheable(res, 200, await publicDetailPayload(rows, base, true), { sMaxAge: 3600 });
+      sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url)), { sMaxAge: 3600 });
       return;
     } catch (e) {
       console.warn(`[quying] detail 502 ids=${(url.searchParams.get('ids') || '').slice(0, 120)}: ${String((e && e.message) || e)}`);
@@ -3464,12 +3477,12 @@ async function handleRequest(req, res) {
     try {
       if (ac === 'detail' && ID_LIST_RE.test(ids)) {
         const rows = await fetchDetail(ids);
-        sendJsonCacheable(res, 200, await publicDetailPayload(rows, base, true), { sMaxAge: 900 });
+        sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url)), { sMaxAge: 900 });
         return;
       }
       if (ac === 'detail' && wd) {
         const data = await fetchSearch(wd.slice(0, 60), url.searchParams.get('pg'), true);
-        sendJsonCacheable(res, 200, await publicListPayload(data, base, true, { wd }), { sMaxAge: 300 });
+        sendJsonCacheable(res, 200, withCardOnPlay(await publicListPayload(data, base, true, { wd }), extractCardCode(req, url)), { sMaxAge: 300 });
         return;
       }
       if (ac === 'detail') {
@@ -3479,10 +3492,10 @@ async function handleRequest(req, res) {
           year: parseYear(url.searchParams.get('year')),
           withPlay: true,
         });
-        sendJsonCacheable(res, 200, await publicListPayload(data, base, true, {
+        sendJsonCacheable(res, 200, withCardOnPlay(await publicListPayload(data, base, true, {
           t: url.searchParams.get('t'),
           year: parseYear(url.searchParams.get('year')),
-        }), { sMaxAge: 300 });
+        }), extractCardCode(req, url)), { sMaxAge: 300 });
         return;
       }
       const data = await fetchList({
