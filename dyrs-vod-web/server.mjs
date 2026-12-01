@@ -792,6 +792,7 @@ async function hydrateCz(list) {
       filled += 1;
     }
   }
+  console.warn(`[quying] hydrateCz filled ${filled}/${ids.length}`);
   return { filled, total: ids.length };
 }
 
