@@ -287,7 +287,7 @@ function imageHostAllowed(hostname) {
   return IMAGE_HOST_RES.some((re) => re.test(h));
 }
 
-function proxyImage(raw, base) {
+function proxyImage(raw, base, secret) {
   if (!IMAGE_PROXY_ENABLED || !raw || typeof raw !== 'string') return raw;
   let u = raw.trim();
   if (u.startsWith('//')) u = 'https:' + u;
@@ -295,7 +295,20 @@ function proxyImage(raw, base) {
   try { parsed = new URL(u); } catch { return raw; }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return raw;
   if (!imageHostAllowed(parsed.hostname)) return raw;
+  // 优先用 AES token 隐藏上游图床地址；secret 缺失时回退旧的 url= 明文格式。
+  if (secret && VOD_TOKEN_CIPHER_OK) {
+    try { return `${base}/img?t=${imgToken(secret, u)}`; } catch { VOD_TOKEN_CIPHER_OK = false; }
+  }
   return `${base}/img?url=${encodeURIComponent(u)}`;
+}
+
+// 海报 token：确定性 AES-GCM（IV 由图片地址 HMAC 派生），同一图片永远同一 token，
+// 浏览器/CDN 缓存键稳定；结构（iv+密文+tag）与 vodToken 一致，/img 用 vodFromToken 解密。
+function imgToken(secret, target) {
+  const iv = crypto.createHmac('sha256', vodTokenKey(secret)).update(`img:${target}`).digest().subarray(0, 12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', vodTokenKey(secret), iv);
+  const enc = Buffer.concat([cipher.update(String(target), 'utf8'), cipher.final()]);
+  return b64urlEncode(Buffer.concat([iv, enc, cipher.getAuthTag()]));
 }
 
 function mapTypeId(tid) {
@@ -400,7 +413,7 @@ async function withPlaySources(v, base) {
 }
 
 // Normalise one upstream record into our public shape.
-function normalizeItem(v, base, withPlay) {
+function normalizeItem(v, base, withPlay, secret) {
   if (!v || typeof v !== 'object') return null;
   // Keep the original MacCMS type_id for client-side filtering, but show a
   // human-readable Chinese name (supports both headline ids and raw sub-type ids).
@@ -409,7 +422,7 @@ function normalizeItem(v, base, withPlay) {
   item.type_id = rawId;
   // 上游自带分类名时优先展示（4K 列表即为站点卡片上的原始标签）。
   item.type_name = v.type_name || categoryName(rawId) || '';
-  for (const key of PIC_KEYS) if (typeof item[key] === 'string') item[key] = proxyImage(item[key], base);
+  for (const key of PIC_KEYS) if (typeof item[key] === 'string') item[key] = proxyImage(item[key], base, secret);
   // 手动添加的影片直接使用后台填写的播放地址，不走上游播放页改写。
   const isManual = String(v.vod_id || '').startsWith('manual-');
   const play = withPlay && v.__play
@@ -2124,6 +2137,7 @@ async function manualVodById(id) {
 // 列表/搜索统一出口：过滤屏蔽词，并在第一页混入手动影片。
 async function publicListPayload(data, base, withPlay, opts = {}) {
   const { words, manual } = await insights();
+  const imgSecret = await liveSegSecret();
   const page = Number(data.page) || 1;
   let list = data.list.filter((v) => !blockedName(v.vod_name, words));
   if (page === 1 && manual.length && opts.manual !== false) {
@@ -2143,13 +2157,14 @@ async function publicListPayload(data, base, withPlay, opts = {}) {
     pagecount: data.pagecount,
     limit: PAGE_SIZE,
     total: Math.max(Number(data.total) || 0, list.length),
-    list: list.map((v) => normalizeItem(v, base, withPlay)).filter(Boolean),
+    list: list.map((v) => normalizeItem(v, base, withPlay, imgSecret)).filter(Boolean),
     class: CLASSES,
   };
 }
 
 async function publicDetailPayload(rows, base, withPlay) {
   const { words } = await insights();
+  const imgSecret = await liveSegSecret();
   const enriched = withPlay
     ? await Promise.all(rows.map((row, index) => (index < 3 ? withPlaySources(row, base).catch(() => row) : row)))
     : rows;
@@ -2161,7 +2176,7 @@ async function publicDetailPayload(rows, base, withPlay) {
     pagecount: 1,
     limit: PAGE_SIZE,
     total: list.length,
-    list: list.map((v) => normalizeItem(v, base, withPlay)).filter(Boolean),
+    list: list.map((v) => normalizeItem(v, base, withPlay, imgSecret)).filter(Boolean),
     class: CLASSES,
   };
 }
@@ -3194,7 +3209,13 @@ async function handleRequest(req, res) {
 
   // Poster proxy: only known poster CDN hosts are fetched server-side.
   if (p === '/img') {
-    const raw = url.searchParams.get('url') || '';
+    // ?t= AES token（新格式，隐藏上游图床地址）；?url= 明文（旧格式兼容）
+    let raw = url.searchParams.get('url') || '';
+    if (!raw) {
+      const secret = await liveSegSecret();
+      raw = vodFromToken(secret, url.searchParams.get('t') || '');
+    }
+    if (!raw) { sendJson(res, 400, { ok: false, error: 'bad url' }); return; }
     let parsed;
     try { parsed = new URL(raw); } catch { sendJson(res, 400, { ok: false, error: 'bad url' }); return; }
     if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !imageHostAllowed(parsed.hostname)) {
@@ -3381,7 +3402,15 @@ async function handleRequest(req, res) {
     }
     const { media, name } = resolved;
     if (p === '/resolve') {
-      sendJsonCacheable(res, 200, { code: 1, msg: 'ok', url: media.toString(), name }, { sMaxAge: 300, maxAge: 30 });
+      // 不再返回上游直链：改给本站代理播放地址（同样可直接播放），卡密/设备标识透传
+      const play = new URL(`${base}/play.m3u8`);
+      play.searchParams.set('id', id);
+      play.searchParams.set('p', seq);
+      if (REQUIRE_CARD) {
+        play.searchParams.set('code', extractCardCode(req, url));
+        play.searchParams.set('did', extractDeviceId(req, url));
+      }
+      sendJsonCacheable(res, 200, { code: 1, msg: 'ok', url: play.toString(), name }, { sMaxAge: 300, maxAge: 30 });
       return;
     }
     // play.m3u8 默认输出本站签名代理清单（与 /watch.m3u8 一致）：播放器只接触本站
