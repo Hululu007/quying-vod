@@ -740,6 +740,18 @@ async function loadLocalLiveSources() {
   return sources;
 }
 
+// 静态精选清单：assets/mini-live.m3u 由盒子实测生成，优先于动态聚合返回，
+// 保证首屏秒开且只包含实测可达的线路；文件缺失时回退到动态 buildLiveMiniM3U。
+async function readStaticMiniPlaylist() {
+  try {
+    if (isWorkers) return await readAssetText('/assets/mini-live.m3u');
+    const fs = await import('node:fs');
+    return await fs.promises.readFile(path.join(__dirname, 'assets', 'mini-live.m3u'), 'utf8');
+  } catch {
+    return '';
+  }
+}
+
 const liveCollector = new LiveCollector({
   sources: LIVE_SOURCES,
   ttl: LIVE_CACHE_TTL_MS,
@@ -3038,6 +3050,21 @@ async function handleRequest(req, res) {
       sendJson(res, 502, { ok: false, error: String((error && error.message) || error) });
     }
     return;
+  }
+
+  // 精选清单优先走静态文件：不依赖采集快照，冷启动也能秒开。
+  if (p === '/live-mini.m3u') {
+    const miniText = await readStaticMiniPlaylist();
+    if (miniText && miniText.replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U')) {
+      const edgeAge = REQUIRE_CARD ? 60 : 3600;
+      writeBody(res, 200, {
+        'Content-Type': 'application/x-mpegURL; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': `public, max-age=60, s-maxage=${edgeAge}, stale-while-revalidate=300`,
+        'Cloudflare-CDN-Cache-Control': `max-age=${edgeAge}, stale-while-revalidate=300`,
+      }, Buffer.from(miniText));
+      return;
+    }
   }
 
   if (p === '/api/live/groups' || p === '/api/live/channels' || p === '/live.m3u' || p === '/live-mini.m3u') {
