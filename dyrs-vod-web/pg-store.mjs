@@ -395,7 +395,9 @@ export class PgCatalogStore {
        ON CONFLICT (vod_id) DO UPDATE SET
          source = EXCLUDED.source, name = EXCLUDED.name, name_key = EXCLUDED.name_key,
          type_id = EXCLUDED.type_id, year = EXCLUDED.year, area = EXCLUDED.area,
-         payload_json = ((vods.payload_json::jsonb || EXCLUDED.payload_json::jsonb)::text),
+         -- EXCLUDED.payload_json 是最新采集结果，但精简列表可能只有部分字段（vod_pic=null 等）。
+         -- 用 jsonb_strip_nulls 去掉新 payload 里的 null 键，避免 null 覆盖已有的完整值。
+         payload_json = ((vods.payload_json::jsonb || jsonb_strip_nulls(EXCLUDED.payload_json::jsonb))::text),
          episodes_json = CASE WHEN EXCLUDED.episodes_json = '[]' THEN vods.episodes_json ELSE EXCLUDED.episodes_json END,
          detail_ready = GREATEST(vods.detail_ready, EXCLUDED.detail_ready),
          fetched_at = EXCLUDED.fetched_at,
