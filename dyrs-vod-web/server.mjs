@@ -1167,7 +1167,7 @@ function listCacheKey({ pg, t, year, withPlay } = {}) {
   // 查询键必须用字符串，否则原始二级分类会全部落到同一个 [object Object] 缓存上。
   const cat = categoryParam(t);
   const catKey = cat ? `${cat.kind}:${cat.value}` : '';
-  return `list:v6:${withPlay ? 1 : 0}:${parsePage(pg)}:${PAGE_SIZE}:${catKey}:${parseYear(year)}`;
+  return `list:v7:${withPlay ? 1 : 0}:${parsePage(pg)}:${PAGE_SIZE}:${catKey}:${parseYear(year)}`;
 }
 
 const RANK_KINDS = new Set(['new', 'hot', 'score']);
