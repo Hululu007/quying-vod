@@ -231,3 +231,24 @@ test('生成合并 M3U 时保留同名的多条线路', () => {
   assert.equal((output.match(/#EXTINF:/g) || []).length, 2);
   assert.match(output, /group-title="央视"/);
 });
+
+test('迷你精选清单只保留央视/卫视/地方并限制线路数', () => {
+  assert.equal(typeof live.buildLiveMiniM3U, 'function');
+  const channels = live.mergeLiveChannels([
+    { name: 'CCTV1', group: '央视', url: 'https://a.example/1.m3u8' },
+    { name: 'CCTV1', group: '央视', url: 'https://b.example/1.m3u8' },
+    { name: 'CCTV1', group: '央视', url: 'https://c.example/1.m3u8' },
+    { name: 'CCTV2', group: '央视', url: 'https://a.example/2.m3u8' },
+    { name: '湖南卫视', group: '卫视', url: 'https://a.example/hn.m3u8' },
+    { name: '北京新闻', group: '地方', url: 'https://a.example/bj.m3u8' },
+    { name: '某体育台', group: '体育', url: 'https://a.example/sport.m3u8' },
+  ]);
+  const output = live.buildLiveMiniM3U(channels);
+  const entries = output.match(/#EXTINF:/g) || [];
+  // CCTV1 三条线路只保留 2 条，CCTV2/湖南卫视/北京新闻各 1 条，体育台被剔除
+  assert.equal(entries.length, 5);
+  assert.ok(!/某体育台/.test(output));
+  const order = output.match(/,([^\n]+)\n/g) || [];
+  assert.match(order[0], /CCTV1/);
+  assert.match(order[2], /CCTV2/);
+});

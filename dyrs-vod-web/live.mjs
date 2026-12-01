@@ -384,6 +384,66 @@ export function buildLiveM3U(channels) {
   return `${lines.join('\n')}\n`;
 }
 
+// 迷你精选清单：只保留央视 + 卫视 + 港澳台 + 主要地方，并限制每台线路数。
+// 播放器用它做「精选源」首屏/测速优选，避免在万级频道里翻找；线路顺序沿用合并结果
+// （本地精选 -live.m3u 始终排在最前，所以 lines[0] 就是已探测过的优先线路）。
+const MINI_CCTV_MAX = 30;
+const MINI_WEISHI_MAX = 40;
+const MINI_GANGAO_MAX = 12;
+const MINI_LOCAL_MAX = 18;
+const MINI_PROVINCES = ['北京', '上海', '广东', '江苏', '浙江', '湖南', '山东', '安徽', '天津', '重庆',
+  '福建', '河南', '湖北', '四川', '辽宁', '陕西', '江西', '广西', '云南', '黑龙江'];
+
+function miniCctvRank(channel) {
+  const flag = nameKey(channel.name).match(/^(cctv|cetv)(\d{1,2})(\+)?$/);
+  if (!flag) return [9, 0, 0];
+  return [flag[1] === 'cctv' ? 0 : 1, Number(flag[2]) || 0, flag[3] ? 1 : 0];
+}
+
+export function buildLiveMiniM3U(channels, { maxChannels = 100, maxLines = 2 } = {}) {
+  const cctv = [];
+  const weishi = [];
+  const gangao = [];
+  const local = [];
+  for (const channel of channels || []) {
+    if (!channel || !Array.isArray(channel.lines) || !channel.lines.length) continue;
+    if (channel.group === '央视') cctv.push(channel);
+    else if (channel.group === '卫视') weishi.push(channel);
+    else if (channel.group === '港澳台') gangao.push(channel);
+    else if (channel.group === '地方') local.push(channel);
+  }
+  cctv.sort((a, b) => {
+    const x = miniCctvRank(a);
+    const y = miniCctvRank(b);
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || String(a.name).localeCompare(String(b.name), 'zh');
+  });
+  // 地方台按省份优先级各取一条，不足再用其余补满，避免同一省份刷屏。
+  const pickedLocal = [];
+  for (const province of MINI_PROVINCES) {
+    if (pickedLocal.length >= MINI_LOCAL_MAX) break;
+    const hit = local.find((channel) => !pickedLocal.includes(channel) && String(channel.name).includes(province));
+    if (hit) pickedLocal.push(hit);
+  }
+  for (const channel of local) {
+    if (pickedLocal.length >= MINI_LOCAL_MAX) break;
+    if (!pickedLocal.includes(channel)) pickedLocal.push(channel);
+  }
+  const selected = [
+    ...cctv.slice(0, MINI_CCTV_MAX),
+    ...weishi.slice(0, MINI_WEISHI_MAX),
+    ...gangao.slice(0, MINI_GANGAO_MAX),
+    ...pickedLocal,
+  ].slice(0, Math.max(1, maxChannels));
+  const lines = [`#EXTM3U x-tvg-url="${LIVE_EPG_URL}"`];
+  for (const channel of selected) {
+    for (const line of channel.lines.slice(0, Math.max(1, maxLines))) {
+      lines.push(`#EXTINF:-1 tvg-id="${m3uAttr(channel.tvgId)}" tvg-name="${m3uAttr(channel.name)}" tvg-logo="${m3uAttr(channel.logo)}" group-title="${m3uAttr(channel.group)}",${channel.name.replace(/[\r\n]/g, ' ')}`);
+      lines.push(line.url);
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 export class LiveCollector {
   constructor({ sources = DEFAULT_LIVE_SOURCES, fetchText, ttl = 86400000, disableLocal = false, loadLocalSources, loadCustomSources, loadPersisted, persist } = {}) {
     if (typeof fetchText !== 'function') throw new Error('fetchText is required');

@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_LIVE_SOURCES, LIVE_EPG_URL, LIVE_GROUP_NAMES, LiveCollector, buildLiveM3U, parseM3U, queryLiveChannels, readLocalLiveSources } from './live.mjs';
+import { DEFAULT_LIVE_SOURCES, LIVE_EPG_URL, LIVE_GROUP_NAMES, LiveCollector, buildLiveM3U, buildLiveMiniM3U, parseM3U, queryLiveChannels, readLocalLiveSources } from './live.mjs';
 import { isWorkers, ENV, httpGetText as runtimeGetText, readAssetText } from './runtime.mjs';
 
 // Workers 打包后 import.meta.url 可能为空，这里给出可用的兜底目录。
@@ -126,7 +126,7 @@ const AUTH_PROTECTED_PATHS = new Set([
   '/api/vod/kan', '/api/vod/channels', '/api/vod/channel',
   '/api.php/provide/vod', '/vod',
   '/play.m3u8', '/watch.m3u8', '/resolve',
-  '/api/live/groups', '/api/live/channels', '/live.m3u',
+  '/api/live/groups', '/api/live/channels', '/live.m3u', '/live-mini.m3u',
 ]);
 // Upstream providers cap every page at 20 rows regardless of the limit param.
 const UPSTREAM_PAGE_SIZE = 20;
@@ -3040,7 +3040,7 @@ async function handleRequest(req, res) {
     return;
   }
 
-  if (p === '/api/live/groups' || p === '/api/live/channels' || p === '/live.m3u') {
+  if (p === '/api/live/groups' || p === '/api/live/channels' || p === '/live.m3u' || p === '/live-mini.m3u') {
     let snapshot;
     try {
       snapshot = await liveSnapshotOrNull();
@@ -3092,7 +3092,7 @@ async function handleRequest(req, res) {
       sendJson(res, 200, { ok: true, ...result, updatedAt: snapshot.updatedAt, stale: snapshot.stale });
       return;
     }
-    const body = Buffer.from(buildLiveM3U(snapshot.channels));
+    const body = Buffer.from(p === '/live-mini.m3u' ? buildLiveMiniM3U(snapshot.channels) : buildLiveM3U(snapshot.channels));
     const edgeAge = REQUIRE_CARD ? 60 : 3600;
     writeBody(res, 200, {
       'Content-Type': 'application/x-mpegURL; charset=utf-8',
