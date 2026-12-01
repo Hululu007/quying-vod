@@ -2363,14 +2363,14 @@ function reportedDeviceId(req, url) {
   return clean(url.searchParams.get('did')) || clean(req.headers['x-device-id']) || clean(parseCookies(req).qy_did);
 }
 
-// 设备指纹：有上报标识时 hash(上报标识 + UA)。
-// 无上报头时回退 hash(卡密 + UA)：实测 CF→Vercel 链路下 cf-connecting-ip / x-real-ip /
-// x-forwarded-for 全是轮换的回源 IP，真实客户端 IP 不可得，IP 兜底会把同一客户端
-// 判成多台设备；同卡同 UA 视为一台，宁可放宽也不误判。
+// 设备指纹：有上报标识时直接用上报标识的哈希（不混 UA）——did 本身就是设备唯一 ID；
+// 线上实测 TVBox 的 API 请求（LiveTV/1.0）与播放器（Mozilla/5.0 ... Chrome/120）UA 不同，
+// 若指纹混入 UA 会把同一物理设备劈成多台。无上报头时回退 hash(卡密+UA)：CF→Vercel
+// 链路拿不到真实客户端 IP（全是轮换回源 IP），同卡同 UA 视为一台，宁可放宽也不误判。
 function extractDeviceId(req, url) {
   const reported = reportedDeviceId(req, url);
   const ua = String(req.headers['user-agent'] || '');
-  if (reported) return 'u' + crypto.createHash('sha1').update(`${reported}|${ua}`).digest('hex').slice(0, 20);
+  if (reported) return 'u' + crypto.createHash('sha1').update(reported).digest('hex').slice(0, 20);
   const card = extractCardCode(req, url);
   return 'auto-' + crypto.createHash('sha1').update(`${card}|${ua}`).digest('hex').slice(0, 16);
 }
