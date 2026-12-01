@@ -347,45 +347,46 @@ function firstGroupUrl(v, base) {
   return play.url ? play.url.split('$$$')[0] : '';
 }
 
-async function counterpartUrl(v, base) {
-  // 厂长条目本身就是可播的，跨源「第二线路」对暴风已无意义（暴风地址全站 404）。
-  // 只有暴风条目需要对位厂长，给出一条可播的「趣影二线」。
-  const id = String(v.vod_id || '');
-  if (isCzId(id)) return '';
-  const name = String(v.vod_name || '').trim();
+// 暴风条目按「片名全等 + 年份」对位厂长详情（结果缓存 30 分钟），供可播线路与播放解析共用。
+async function czCounterpartRow(v) {
+  const id = String((v && v.vod_id) || '');
+  if (isCzId(id)) return null;
+  const name = String((v && v.vod_name) || '').trim();
   const want = name.toLowerCase();
-  if (!want) return '';
-  const key = `b:${want}:${v.vod_year || ''}`;
+  if (!want) return null;
+  const key = `b:${want}:${(v && v.vod_year) || ''}`;
   const hit = pairCache.get(key);
-  if (hit && Date.now() - hit.at < PAIR_TTL_MS) return hit.url;
-  let url = '';
+  if (hit && Date.now() - hit.at < PAIR_TTL_MS) return hit.row || null;
+  if (pairCache.size > 3000) {
+    for (const [k, item] of pairCache) if (Date.now() - item.at >= PAIR_TTL_MS) pairCache.delete(k);
+  }
+  let row = null;
   const sameYear = (it) => !v.vod_year || !it.vod_year || String(it.vod_year) === String(v.vod_year);
   try {
     const res = await withTimeout(fetchCzSearch(name, 1, true), 8000);
     const cand = (res.list || []).find((it) => String(it.vod_name || '').trim().toLowerCase() === want && sameYear(it));
     if (cand) {
       const rows = await withTimeout(fetchCzDetail(String(cand.vod_id)), 8000);
-      const row = rows && rows[0];
-      if (row) url = firstGroupUrl(row, base);
+      row = (rows && rows[0]) || null;
     }
-  } catch {
-    url = '';
-  }
-  pairCache.set(key, { at: Date.now(), url });
-  return url;
+  } catch { row = null; }
+  pairCache.set(key, { at: Date.now(), row });
+  return row;
 }
 
 async function withPlaySources(v, base) {
   if (!v || typeof v !== 'object' || String(v.vod_id || '').startsWith('manual-')) return v;
   const own = firstGroupUrl(v, base);
-  const other = await counterpartUrl(v, base);
-  const groups = [];
-  // 自身的线路为「趣影一线」，跨源对位到的厂长线路为「趣影二线」。
-  if (own) groups.push({ from: '趣影一线', url: own });
-  if (other) groups.push({ from: '趣影二线', url: other });
-  if (!groups.length) return v;
-  if (!other) groups[0].from = '趣影一线';
-  return { ...v, __play: { from: groups.map((g) => g.from).join('$$$'), url: groups.map((g) => g.url).join('$$$') } };
+  // 厂长条目自身可播，直接用「趣影一线」。
+  if (isCzId(String(v.vod_id || ''))) {
+    return own ? { ...v, __play: { from: '趣影一线', url: own } } : v;
+  }
+  // 暴风自带的播放地址自 2026-11 起全站 404，不再作为可播线路对外暴露：
+  // 能对位到厂长就整条替换为厂长线路；对位不到才退回自身地址（便于排查）。
+  const matched = await czCounterpartRow(v);
+  const matchedPlay = matched ? rewritePlay(matched, base) : null;
+  if (matchedPlay && matchedPlay.url) return { ...v, __play: matchedPlay };
+  return own ? { ...v, __play: { from: '趣影一线', url: own } } : v;
 }
 
 // Normalise one upstream record into our public shape.
@@ -1908,7 +1909,13 @@ async function resolvePlayback(id, seq, refresh = false) {
   const task = (async () => {
     const row = await detailForPlay(id);
     // 厂长/暴风均为直链媒体（m3u8），无需回放页 HTML 解析。
-    const episodes = row ? playableGroups(row.vod_play_url).flat() : [];
+    let episodes = row ? playableGroups(row.vod_play_url).flat() : [];
+    // 暴风自身播放地址自 2026-11 起全站 404：解析时改用对位到的厂长剧集（按同集序号）。
+    if (row && !isCzId(id)) {
+      const matched = await czCounterpartRow(row);
+      const matchedEpisodes = matched ? playableGroups(matched.vod_play_url).flat() : [];
+      if (matchedEpisodes.length) episodes = matchedEpisodes;
+    }
     const ep = episodes[seq];
     if (!ep) {
       const error = new Error('episode not found');
