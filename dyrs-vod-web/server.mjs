@@ -593,9 +593,22 @@ function vodTargetFromRequest(secret, url) {
   return '';
 }
 
+// 部分媒体 CDN 只接受自家播放站点的 Referer，用同源 Referer 会被判盗链直接 403：
+// 厂长清单里的分片常在 super.ffzy-online*.com，必须带 https://www.ffzy.tv/ 才放行。
+const MEDIA_REFERERS = [
+  [/(^|\.)ffzy-online\d*\.com$/i, 'https://www.ffzy.tv/'],
+];
+function mediaRefererFor(hostname) {
+  const hit = MEDIA_REFERERS.find(([re]) => re.test(String(hostname || '')));
+  return hit ? hit[1] : '';
+}
+
 function vodUpstreamHeaders(target) {
   let referer = '';
-  try { const u = new URL(target); referer = `${u.protocol}//${u.host}/`; } catch { /* 非法 URL 忽略 */ }
+  try {
+    const u = new URL(target);
+    referer = mediaRefererFor(u.hostname) || `${u.protocol}//${u.host}/`;
+  } catch { /* 非法 URL 忽略 */ }
   return { 'User-Agent': UA, Accept: '*/*', ...(referer ? { Referer: referer } : {}) };
 }
 
