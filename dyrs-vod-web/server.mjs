@@ -363,11 +363,16 @@ async function czCounterpartRow(v) {
   let row = null;
   const sameYear = (it) => !v.vod_year || !it.vod_year || String(it.vod_year) === String(v.vod_year);
   try {
+    // ac=detail 搜索本身已带播放地址，能直接用就不再补一次详情请求（少一次超时机会）
     const res = await withTimeout(fetchCzSearch(name, 1, true), 8000);
     const cand = (res.list || []).find((it) => String(it.vod_name || '').trim().toLowerCase() === want && sameYear(it));
     if (cand) {
-      const rows = await withTimeout(fetchCzDetail(String(cand.vod_id)), 8000);
-      row = (rows && rows[0]) || null;
+      if (playableGroups(cand.vod_play_url).length) {
+        row = cand;
+      } else {
+        const rows = await withTimeout(fetchCzDetail(String(cand.vod_id)), 8000);
+        row = (rows && rows[0]) || null;
+      }
     }
   } catch { row = null; }
   pairCache.set(key, { at: Date.now(), row });
@@ -381,12 +386,12 @@ async function withPlaySources(v, base) {
   if (isCzId(String(v.vod_id || ''))) {
     return own ? { ...v, __play: { from: '趣影一线', url: own } } : v;
   }
-  // 暴风自带的播放地址自 2026-11 起全站 404，不再作为可播线路对外暴露：
-  // 能对位到厂长就整条替换为厂长线路；对位不到才退回自身地址（便于排查）。
+  // 暴风自带的播放地址自 2026-11 起全站 404，绝不作为可播线路对外暴露：
+  // 能对位到厂长就整条替换为厂长线路；对位不到则明确置空（前台显示“暂无可解析的播放源”）。
   const matched = await czCounterpartRow(v);
   const matchedPlay = matched ? rewritePlay(matched, base) : null;
   if (matchedPlay && matchedPlay.url) return { ...v, __play: matchedPlay };
-  return own ? { ...v, __play: { from: '趣影一线', url: own } } : v;
+  return { ...v, __play: { from: '', url: '' } };
 }
 
 // Normalise one upstream record into our public shape.
@@ -1910,15 +1915,15 @@ async function resolvePlayback(id, seq, refresh = false) {
     const row = await detailForPlay(id);
     // 厂长/暴风均为直链媒体（m3u8），无需回放页 HTML 解析。
     let episodes = row ? playableGroups(row.vod_play_url).flat() : [];
-    // 暴风自身播放地址自 2026-11 起全站 404：解析时改用对位到的厂长剧集（按同集序号）。
+    // 暴风自身播放地址自 2026-11 起全站 404：解析时改用对位到的厂长剧集（按同集序号）；
+    // 对位不到就明确报「暂无线路」，不再去请求已失效的暴风地址。
     if (row && !isCzId(id)) {
       const matched = await czCounterpartRow(row);
-      const matchedEpisodes = matched ? playableGroups(matched.vod_play_url).flat() : [];
-      if (matchedEpisodes.length) episodes = matchedEpisodes;
+      episodes = matched ? playableGroups(matched.vod_play_url).flat() : [];
     }
     const ep = episodes[seq];
     if (!ep) {
-      const error = new Error('episode not found');
+      const error = new Error(isCzId(id) ? 'episode not found' : '该影片暂无可播线路');
       error.status = 404;
       throw error;
     }
