@@ -1,0 +1,71 @@
+name: live-pick-sources
+
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        description: '探测分组'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - weishi
+          - defang
+  schedule:
+    # 每天凌晨 3 点自动跑一次，保持精选源最新
+    - cron: '0 19 * * *'
+
+jobs:
+  pick:
+    # 注意：GitHub Actions（ubuntu-latest）是海外机房，运营商 IPTV 大概率探测失败。
+    # 建议改为自托管 runner（国内网络），否则跑出来的只会是公网通用源。
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: dyrs-vod-web/package-lock.json
+
+      - name: Install deps
+        working-directory: dyrs-vod-web
+        run: npm ci --no-audit --no-fund
+
+      - name: Run pick-live-sources
+        working-directory: dyrs-vod-web
+        env:
+          # 空串 = 全部；'all' 会让脚本一个分组都不跑，必须归一化为空
+          GROUPS: ${{ inputs.group == 'weishi' && 'weishi' || (inputs.group == 'defang' && 'defang' || '') }}
+          CONCURRENCY: 16
+          TIMEOUT_MS: 4000
+          MERGE: '1'
+        run: node tools/pick-live-sources.mjs
+
+      - name: Verify outputs
+        run: |
+          echo "=== 精选清单 ==="
+          ls -la dyrs-vod-web/assets/*-live.m3u 2>/dev/null || echo "（没产出 -live.m3u，上游全挂或分组设错）"
+          echo "=== 报告 ==="
+          cat dyrs-vod-web/assets/pick-live-report.json 2>/dev/null || echo "（无报告）"
+
+      - name: Commit & push
+        run: |
+          cd dyrs-vod-web
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/*.m3u assets/pick-live-report.json || true
+          if git diff --cached --quiet; then
+            echo "没变化，跳过 commit"
+          else
+            git commit -m "feat(live): refresh curated sources [bot]"
+            git push origin HEAD:main
+          fi
