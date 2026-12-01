@@ -19,4 +19,6 @@ jobs:
             echo "COLLECT_TOKEN 未配置，跳过"
             exit 0
           fi
-          curl -fsS --max-time 120 "$BASE/api/admin/collect?token=$COLLECT_TOKEN&pages=2"
+          curl -fsS --max-time 120 -X POST "$BASE/api/admin/collect" \
+            -H 'content-type: application/json' \
+            -d "{\"token\":\"$COLLECT_TOKEN\",\"pages\":2}"
