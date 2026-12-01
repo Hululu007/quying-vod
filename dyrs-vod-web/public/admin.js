@@ -732,7 +732,6 @@
   // ---- 直播源管理 ----
   async function renderLive() {
     setHead('直播源管理', '添加自定义 M3U 清单，或触发全网精选源探测');
-    const status = await api('/api/admin/live/status');
 
     // A 层：导入源
     const importForm = el('form', { class: 'panel-card', id: 'liveImportForm' }, [
@@ -766,29 +765,38 @@
       el('pre', { class: 'live-pick-output hidden', id: 'livePickOutput' }),
     ]);
 
-    // 已有自定义源列表
+    // 已有自定义源列表（先占位，数据异步填充，避免白屏）
     const sourceListHost = el('div', { class: 'panel-card' }, [
       el('h3', {}, '已添加的自定义源'),
-      el('div', { id: 'liveSourceList' }, status.list.length ? '' : el('div', { class: 'empty' }, '暂无自定义源')),
+      el('div', { id: 'liveSourceList' }, el('div', { class: 'empty' }, '加载中…')),
     ]);
 
-    // 当前快照概览
+    // 当前快照概览（先占位）
+    const snapshotText = el('p', { class: 'desc', id: 'liveSnapshotText' }, '读取中…');
+    const snapshotSources = el('div', { class: 'row', id: 'liveSnapshotSources' });
     const snapshotCard = el('div', { class: 'panel-card' }, [
       el('h3', {}, '当前直播快照'),
-      el('p', { class: 'desc' }, status.snapshot
-        ? `共 ${status.snapshot.total} 个频道，分布：${(status.snapshot.groups || []).map((g) => `${g.group}=${g.count}`).join(' / ') || '无分组'}${status.snapshot.stale ? '（部分源不可用，展示的是兜底快照）' : ''}`
-        : '暂无快照：打开前台直播页或等待定时任务采集后自动生成。'),
-      status.snapshot
-        ? el('div', { class: 'row' }, (status.snapshot.sources || []).map((s) =>
-            el('span', { class: `badge ${s.ok ? 'on' : 'disabled'}` }, `${s.name} ${s.ok ? s.count + '条' : (s.error || '失败')}`)
-          ))
-        : el('span', { class: 'muted' }, '—'),
+      snapshotText,
+      snapshotSources,
     ]);
 
     panel.appendChild(importForm);
     panel.appendChild(pickCard);
     panel.appendChild(sourceListHost);
     panel.appendChild(snapshotCard);
+
+    // 状态接口异步加载：失败只在卡片内提示，不阻塞也不白屏
+    api('/api/admin/live/status').then((status) => {
+      snapshotText.textContent = status.snapshot
+        ? `共 ${status.snapshot.total} 个频道，分布：${(status.snapshot.groups || []).map((g) => `${g.group}=${g.count}`).join(' / ') || '无分组'}${status.snapshot.stale ? '（部分源不可用，展示的是兜底快照）' : ''}`
+        : '暂无快照：打开前台直播页或等待定时任务采集后自动生成。';
+      for (const s of (status.snapshot ? status.snapshot.sources || [] : [])) {
+        snapshotSources.appendChild(el('span', { class: `badge ${s.ok ? 'on' : 'disabled'}` }, `${s.name} ${s.ok ? s.count + '条' : (s.error || '失败')}`));
+      }
+      if (status.warning) snapshotSources.appendChild(el('span', { class: 'badge disabled' }, status.warning));
+    }).catch((error) => {
+      snapshotText.textContent = `状态读取失败：${error.message}`;
+    });
 
     // --- 绑定事件 ---
     async function refreshSources() {
@@ -892,7 +900,13 @@
       }
     });
 
-    await refreshSources();
+    try {
+      await refreshSources();
+    } catch (error) {
+      const host = document.getElementById('liveSourceList');
+      clear(host);
+      host.appendChild(el('div', { class: 'empty' }, `读取失败：${error.message}`));
+    }
   }
 
   // ---- 站点设置与授权 ----

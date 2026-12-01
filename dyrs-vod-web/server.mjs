@@ -2422,10 +2422,8 @@ async function handleAdmin(req, res, p, url) {
     // GET /api/admin/live/status — 快照状态 + 后台源列表
     // 注意：这里只读内存/数据库里的现有快照，不触发采集，免得后台页面等整轮抓取（可能 30s+）。
     if (p === '/api/admin/live/status' && method === 'GET') {
-      let snapshot = liveCollector.snapshot || null;
-      if (!snapshot && dbAvailable && typeof store.loadLiveSnapshot === 'function') {
-        try { snapshot = await store.loadLiveSnapshot(); } catch {}
-      }
+      // 只读内存快照：冷实例读库要反序列化上万频道，太慢；后台页容忍「暂无快照」。
+      const snapshot = liveCollector.snapshot || null;
       const list = dbAvailable ? (await store.listCustomLiveSources()) : [];
       const out = {
         ok: true,
