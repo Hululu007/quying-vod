@@ -763,9 +763,10 @@ async function fetchCzList({ pg, t }) {
 }
 
 // 厂长 ac=list 是精简行（缺年份/地区/演员/播放地址），批量补一次详情。
+// 返回补全统计 { filled, total }；filled < total 时调用方应标记 partial。
 async function hydrateCz(list) {
   const ids = list.map((v) => czRawId(v.vod_id)).filter(Boolean).slice(0, PAGE_SIZE);
-  if (!ids.length) return;
+  if (!ids.length) return { filled: 0, total: 0 };
   const byId = new Map();
   // MacCMS 的 ac=detail 对 ids 有数量上限（实测 20），超出部分被静默丢弃，
   // 会导致整页后半段没有海报/年份等字段；按 20 个一批补全。
@@ -774,12 +775,24 @@ async function hydrateCz(list) {
     if (!data || !Array.isArray(data.list)) continue;
     for (const v of data.list) byId.set(String(v.vod_id), v);
   }
-  if (!byId.size) return;
+  // 对首批请求漏掉的 ID 做一次单独重试（上游偶发抖动导致的批次失败）
+  const missing = ids.filter((id) => !byId.has(id));
+  if (missing.length && missing.length <= 20) {
+    const retry = await czJson({ ac: 'detail', ids: missing.join(',') }, TTL.list).catch(() => null);
+    if (retry && Array.isArray(retry.list)) {
+      for (const v of retry.list) byId.set(String(v.vod_id), v);
+    }
+  }
+  let filled = 0;
   for (let i = 0; i < list.length; i += 1) {
     const rawId = czRawId(list[i].vod_id);
     const full = byId.get(rawId);
-    if (full) list[i] = { ...list[i], ...normalizeCzRow(full, String(list[i].type_id || '')) };
+    if (full) {
+      list[i] = { ...list[i], ...normalizeCzRow(full, String(list[i].type_id || '')) };
+      filled += 1;
+    }
   }
+  return { filled, total: ids.length };
 }
 
 async function fetchCzDetail(ids) {
@@ -793,8 +806,12 @@ async function fetchCzSearch(wd, pg, withPlay) {
   const page = parsePage(pg);
   const data = await czJson({ ac: withPlay ? 'detail' : 'list', wd, pg: page }, TTL.list);
   const list = (Array.isArray(data.list) ? data.list : []).map((r) => normalizeCzRow(r));
-  if (!withPlay) await hydrateCz(list);
-  return { page, pagecount: Number(data.pagecount) || 1, total: Number(data.total) || 0, list };
+  const result = { page, pagecount: Number(data.pagecount) || 1, total: Number(data.total) || 0, list };
+  if (!withPlay) {
+    const h = await hydrateCz(list);
+    if (h.total && h.filled / h.total < 0.9) result.partial = true;
+  }
+  return result;
 }
 
 // 上游每个镜像都有排队间隔，串行叠加会让首屏多等好几秒；这里限定并发跑完一批请求。
@@ -937,7 +954,8 @@ async function fetchListLive({ pg, t, year, withPlay }) {
   if (canUseCz) {
     try {
       const data = await fetchCzList({ pg, t: headlineId });
-      await hydrateCz(data.list); // ac=list 是精简行，补全年份/地区/演员/播放地址
+      const h = await hydrateCz(data.list); // ac=list 是精简行，补全年份/地区/演员/播放地址
+      if (h.total && h.filled / h.total < 0.9) data.partial = true;
       return data;
     } catch {}
   }
@@ -1306,13 +1324,15 @@ async function fetchRankedListUpstream(kind, pg, withPlay, year) {
   const y = parseYear(year);
   if (kind === 'new' && !y) {
     const data = await fetchCzList({ pg: page, t: '', year: '', withPlay });
-    await hydrateCz(data.list);
-    return {
+    const h = await hydrateCz(data.list);
+    const result = {
       page,
       pagecount: Math.max(1, Number(data.pagecount) || 1),
       total: Number(data.total) || (data.list || []).length,
       list: data.list || [],
     };
+    if (h.total && h.filled / h.total < 0.9) result.partial = true;
+    return result;
   }
   const all = [];
   const seen = new Set();
