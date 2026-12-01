@@ -949,8 +949,12 @@ export class PgAdminStore {
     return this._q('SELECT device_id, first_seen, last_seen, ua, ip FROM card_devices WHERE code=$1 ORDER BY last_seen DESC', [str(code, 40).toUpperCase()]);
   }
 
-  async unbindCardDevice(code, deviceId) {
+  async unbindCardDevice(code, deviceId, legacyOnly = false) {
     const key = str(code, 40).toUpperCase();
+    if (legacyOnly) {
+      await this.pool.query("DELETE FROM card_devices WHERE code=$1 AND device_id LIKE 'auto-%'", [key]);
+      return true;
+    }
     if (deviceId) {
       const res = await this.pool.query('DELETE FROM card_devices WHERE code=$1 AND device_id=$2', [key, str(deviceId, 64)]);
       return res.rowCount > 0;

@@ -440,8 +440,9 @@ export class AdminStore {
       .all(str(code, 40).toUpperCase());
   }
 
-  unbindCardDevice(code, deviceId) {
+  unbindCardDevice(code, deviceId, legacyOnly = false) {
     const key = str(code, 40).toUpperCase();
+    if (legacyOnly) return this.db.prepare("DELETE FROM card_devices WHERE code=? AND device_id LIKE 'auto-%'").run(key).changes >= 0;
     if (deviceId) return this.db.prepare('DELETE FROM card_devices WHERE code=? AND device_id=?').run(key, str(deviceId, 64)).changes > 0;
     return this.db.prepare('DELETE FROM card_devices WHERE code=?').run(key).changes >= 0;
   }

@@ -413,6 +413,7 @@
       }
       const rows = data.devices.map((d) => el('tr', {}, [
         el('td', {}, el('span', { class: 'code', title: d.device_id }, d.device_id.length > 20 ? `${d.device_id.slice(0, 20)}…` : d.device_id)),
+        el('td', {}, el('span', { class: `badge ${d.legacy ? 'used' : 'on'}`, title: d.legacy ? '无上报标识的兜底记录（卡密+UA 哈希）' : '客户端上报 did 的真设备' }, d.legacy ? '兜底' : '真设备')),
         el('td', {}, d.ip || '—'),
         el('td', {}, el('span', { title: d.ua }, d.ua ? (d.ua.length > 36 ? `${d.ua.slice(0, 36)}…` : d.ua) : '—')),
         el('td', {}, fmtTime(d.last_seen)),
@@ -428,10 +429,21 @@
         }, '解绑')),
       ]));
       host.appendChild(el('div', { class: 'table-wrap' }, el('table', { class: 'data' }, [
-        el('thead', {}, el('tr', {}, ['设备标识', 'IP', 'UA', '最近活跃', '操作'].map((h) => el('th', {}, h)))),
+        el('thead', {}, el('tr', {}, ['设备标识', '类型', 'IP', 'UA', '最近活跃', '操作'].map((h) => el('th', {}, h)))),
         el('tbody', {}, rows),
       ])));
       host.appendChild(el('div', { class: 'actions', style: 'margin-top:12px' }, [
+        el('button', {
+          class: 'btn small ghost',
+          onclick: async () => {
+            if (!confirm(`确定清理 ${code} 的全部兜底记录（auto- 前缀，真设备保留）？`)) return;
+            try {
+              await api('/api/admin/cards/unbind', { method: 'POST', body: { code, legacyOnly: true } });
+              toast('兜底记录已清理');
+              showCardDevices(code);
+            } catch (error) { toast(error.message, 'err'); }
+          },
+        }, '清理兜底记录'),
         el('button', {
           class: 'btn small ghost',
           onclick: async () => {

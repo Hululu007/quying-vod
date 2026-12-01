@@ -2384,9 +2384,12 @@ async function enforceCardAuth(req, res, p, url) {
     sendJson(res, 503, { ok: false, error: '授权未启用：数据库不可用' });
     return false;
   }
-  // TVBox 配置下载只验卡密不占设备名额：配置里的 did 在下载时才生成，
-  // 若此处按 auto 设备绑定，客户端随后用新 did 访问会重复占名额。
-  const device = p === '/api/vod/tvbox' ? null
+  // 只验卡密、不计设备名额的路径：
+  // - /api/vod/tvbox：配置里的 did 下载时才生成，按 auto 绑定会让客户端随后重复占名额；
+  // - 媒体类路径（play/watch/直播清单）：播放器（ExoPlayer 等）不带 X-Device-Id 且 UA
+  //   与 API 请求不同，计名额会让同一物理设备再长出一条兜底记录，媒体请求只验卡密。
+  const DEVICE_FREE_PATHS = new Set(['/api/vod/tvbox', '/play.m3u8', '/watch.m3u8', '/live.m3u', '/live-mini.m3u']);
+  const device = DEVICE_FREE_PATHS.has(p) ? null
     : { id: extractDeviceId(req, url), ua: String(req.headers['user-agent'] || ''), ip: clientIp(req) };
   let result;
   try {
@@ -2740,7 +2743,11 @@ async function handleAdmin(req, res, p, url) {
         ok: true,
         maxDevices: CARD_MAX_DEVICES,
         idleDays: Math.round(CARD_DEVICE_IDLE_MS / (24 * 3600 * 1000)),
-        devices: await STORES.adminStore.listCardDevices(code),
+        devices: (await STORES.adminStore.listCardDevices(code)).map((d) => ({
+          ...d,
+          // auto- 前缀 = 无上报标识的兜底记录，与真设备（上报 did）区分
+          legacy: String(d.device_id || '').startsWith('auto-'),
+        })),
       });
       return;
     }
@@ -2748,7 +2755,7 @@ async function handleAdmin(req, res, p, url) {
       const body = await readJsonBody(req);
       const code = String(body.code || '').trim();
       if (!code) { sendJson(res, 400, { ok: false, error: 'code is required' }); return; }
-      await STORES.adminStore.unbindCardDevice(code, String(body.deviceId || '').trim());
+      await STORES.adminStore.unbindCardDevice(code, String(body.deviceId || '').trim(), body.legacyOnly === true);
       sendJson(res, 200, { ok: true });
       return;
     }
