@@ -493,9 +493,53 @@ function liveUrlAllowed(raw) {
   return true;
 }
 
-function rewriteM3u8Segments(text, base, manifestUrl) {
+// ---- 直播代理防滥用 ----
+// 1) /live-proxy.m3u8：只允许“当前快照里真实存在的频道主机”，避免成为任意公网 URL 的中转。
+//    快照未就绪时放行（fail-open），否则冷启动会直接打断播放。
+let liveHostCacheKey = '';
+let liveHostCacheSet = null;
+function liveProxyHostSet() {
+  const snap = liveCollector.snapshot;
+  if (!snap || !Array.isArray(snap.channels)) return null;
+  if (liveHostCacheKey === snap.updatedAt && liveHostCacheSet) return liveHostCacheSet;
+  const set = new Set();
+  for (const channel of snap.channels) {
+    for (const line of (channel && channel.lines) || []) {
+      try { set.add(new URL(line.url).hostname.toLowerCase()); } catch { /* 非法 URL 忽略 */ }
+    }
+  }
+  liveHostCacheKey = snap.updatedAt;
+  liveHostCacheSet = set;
+  return set;
+}
+
+// 2) /live-seg：分片地址由服务端改写时签名，只认自家签发的链接（多实例共享同一密钥）。
+let liveSegSecretCache = { value: '', at: 0 };
+async function liveSegSecret() {
+  if (ENV.LIVE_PROXY_SECRET) return String(ENV.LIVE_PROXY_SECRET);
+  const nowMs = Date.now();
+  if (liveSegSecretCache.value && nowMs - liveSegSecretCache.at < 5 * 60 * 1000) return liveSegSecretCache.value;
+  let value = '';
+  try {
+    const settings = STORES.adminStore ? await STORES.adminStore.getSettings() : null;
+    value = String((settings && settings.collect_token) || '');
+  } catch { /* 读库失败就用固定兜底 */ }
+  // 兜底密钥保证各实例一致（否则清单在 A 实例签发、分片请求到 B 实例会 403）
+  liveSegSecretCache = { value: value || 'quying-live-proxy', at: nowMs };
+  return liveSegSecretCache.value;
+}
+
+function liveSegSig(secret, target) {
+  return crypto.createHmac('sha256', String(secret)).update(String(target)).digest('hex').slice(0, 32);
+}
+
+// signTarget 可选：提供时给每个分片地址追加 &sig=，/live-seg 侧据此校验。
+function rewriteM3u8Segments(text, base, manifestUrl, signTarget) {
   const manifest = new URL(manifestUrl);
-  const proxySeg = (target) => `${base}/live-seg?url=${encodeURIComponent(target)}`;
+  const proxySeg = (target) => {
+    const sig = signTarget ? `&sig=${signTarget(target)}` : '';
+    return `${base}/live-seg?url=${encodeURIComponent(target)}${sig}`;
+  };
   return String(text || '').split(/\r?\n/).map((line) => {
     const t = line.trim();
     if (!t || t.startsWith('#')) return line;
@@ -2929,6 +2973,12 @@ async function handleRequest(req, res) {
     if (!liveUrlAllowed(raw)) { sendJson(res, 403, { ok: false, error: 'forbidden host' }); return; }
     if (p === '/live-proxy.m3u8') {
       const target = new URL(raw);
+      // 只代理快照里真实存在的频道主机（快照未就绪时放行，避免冷启动打断播放）
+      const knownHosts = liveProxyHostSet();
+      if (knownHosts && knownHosts.size && !knownHosts.has(target.hostname.toLowerCase())) {
+        sendJson(res, 403, { ok: false, error: 'host not in live catalog' });
+        return;
+      }
       const r = await httpGetText(target.toString(), {
         headers: { 'User-Agent': UA, Accept: 'application/x-mpegURL,*/*' },
         timeout: LIVE_FETCH_TIMEOUT_MS,
@@ -2938,12 +2988,20 @@ async function handleRequest(req, res) {
       if (r.error || r.status < 200 || r.status >= 300) { sendJson(res, 502, { ok: false, error: 'manifest unavailable' }); return; }
       let body = (r.body || Buffer.alloc(0)).toString('utf8');
       if (!body.replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U')) { sendJson(res, 400, { ok: false, error: 'not an m3u8' }); return; }
-      body = rewriteM3u8Segments(body, base, target.toString());
+      const secret = await liveSegSecret();
+      body = rewriteM3u8Segments(body, base, target.toString(), (seg) => liveSegSig(secret, seg));
       writeBody(res, 200, {
         'Content-Type': 'application/x-mpegURL; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'public, max-age=30',
       }, Buffer.from(body));
+      return;
+    }
+    // /live-seg：只接受服务端改写过、带有效签名的分片地址
+    const secret = await liveSegSecret();
+    const sig = url.searchParams.get('sig') || '';
+    if (!sig || !safeEqual(sig, liveSegSig(secret, raw))) {
+      sendJson(res, 403, { ok: false, error: 'invalid signature' });
       return;
     }
     await pipeUpstream(raw, res, { timeout: 15000 });
