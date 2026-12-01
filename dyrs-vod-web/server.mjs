@@ -2363,12 +2363,16 @@ function reportedDeviceId(req, url) {
   return clean(url.searchParams.get('did')) || clean(req.headers['x-device-id']) || clean(parseCookies(req).qy_did);
 }
 
-// 设备指纹：有上报标识时 hash(上报标识 + UA)；没有该头时退回 hash(真实IP + UA) 兜底。
+// 设备指纹：有上报标识时 hash(上报标识 + UA)。
+// 无上报头时回退 hash(卡密 + UA)：实测 CF→Vercel 链路下 cf-connecting-ip / x-real-ip /
+// x-forwarded-for 全是轮换的回源 IP，真实客户端 IP 不可得，IP 兜底会把同一客户端
+// 判成多台设备；同卡同 UA 视为一台，宁可放宽也不误判。
 function extractDeviceId(req, url) {
   const reported = reportedDeviceId(req, url);
   const ua = String(req.headers['user-agent'] || '');
   if (reported) return 'u' + crypto.createHash('sha1').update(`${reported}|${ua}`).digest('hex').slice(0, 20);
-  return 'auto-' + crypto.createHash('sha1').update(`${clientIp(req)}|${ua}`).digest('hex').slice(0, 16);
+  const card = extractCardCode(req, url);
+  return 'auto-' + crypto.createHash('sha1').update(`${card}|${ua}`).digest('hex').slice(0, 16);
 }
 
 // 卡密强制授权中间件。返回 true 放行，false 表示已写入 401/503 响应，调用方应直接 return。
@@ -3057,24 +3061,6 @@ async function handleRequest(req, res) {
 
   if (req.method !== 'GET' && !(req.method === 'POST' && (p === '/api/vod/channel' || p === '/api/live/refresh'))) {
     sendJson(res, 405, { ok: false, error: 'method not allowed' });
-    return;
-  }
-
-  // 临时诊断：回显 IP 相关请求头与设备指纹计算结果（定位 CF→Vercel 真实客户端 IP）
-  if (p === '/api/debug-ip') {
-    sendJson(res, 200, {
-      ok: true,
-      headers: {
-        'cf-connecting-ip': req.headers['cf-connecting-ip'] || null,
-        'x-real-ip': req.headers['x-real-ip'] || null,
-        'x-forwarded-for': req.headers['x-forwarded-for'] || null,
-        'x-vercel-ip': req.headers['x-vercel-ip'] || null,
-        'x-vercel-forwarded-for': req.headers['x-vercel-forwarded-for'] || null,
-        'cf-ray': req.headers['cf-ray'] || null,
-      },
-      clientIp: clientIp(req),
-      deviceId: extractDeviceId(req, url),
-    });
     return;
   }
 
