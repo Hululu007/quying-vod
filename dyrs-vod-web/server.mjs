@@ -1098,23 +1098,46 @@ function pageMemSet(key, value, ttl) {
   PAGE_MEM.set(key, { value, exp: Date.now() + Math.min(Math.max(ttl, 60000), PAGE_MEM_MAX) });
 }
 
+// 行是否精简（list 缺 vod_pic/vod_content 等核心字段 → 上游 ac=detail 未补全）。
+function rowIsSlim(row) {
+  if (!row || typeof row !== 'object') return true;
+  return !Object.prototype.hasOwnProperty.call(row, 'vod_pic')
+    || !Object.prototype.hasOwnProperty.call(row, 'vod_content')
+    || !Object.prototype.hasOwnProperty.call(row, 'vod_actor');
+}
+function listIsSlim(list) {
+  if (!Array.isArray(list) || !list.length) return false;
+  // 抽样前 3 行，只要有 2 行以上精简就算整页精简
+  const sample = list.slice(0, 3);
+  return sample.filter(rowIsSlim).length >= 2;
+}
+function cachedIsSlim(cached) {
+  return listIsSlim(cached && cached.value && cached.value.list);
+}
+
 async function catalogQuery(key, ttl, loader, localLoader) {
   const memo = pageMemGet(key);
-  if (memo) return memo;
+  if (memo && !listIsSlim(memo.value?.list)) return memo;
   const cached = await readCatalogQuery(key);
   if (cached) {
-    if (!cached.stale) return cached.value;
+    const slimCached = cachedIsSlim(cached);
+    if (!slimCached && !cached.stale) return cached.value;
     // Serverless 实例在响应结束后随时会被回收，后台刷新往往来不及落库。
     // 代价是过期后的第一次请求要同步刷新，但能保证采集结果必定写入数据库。
     if (ENV.VERCEL || isWorkers) {
       try {
         const value = await loader();
-        // 部分成功：优先继续用旧缓存，避免缺失源的数据覆盖完整结果。
-        if (value && value.partial) return cached.value;
-        await saveCatalogQuery(key, value, ttl);
+        // 部分成功：优先继续用旧缓存（仅当旧缓存完整时），避免缺失源的数据覆盖完整结果。
+        if (value && value.partial && !slimCached) return cached.value;
+        if (value) {
+          // 完整结果 → 存 DB + PAGE_MEM；旧缓存已坏 + partial → 仅存 PAGE_MEM
+          if (!value.partial) await saveCatalogQuery(key, value, ttl);
+          pageMemSet(key, value, ttl);
+        }
         return value;
       } catch {
-        return cached.value;
+        // loader 也挂了：旧缓存也是精简行 → 返回精简行，否则返回旧缓存
+        return slimCached ? null : cached.value;
       }
     }
     scheduleCatalogRefresh(key, ttl, loader);
@@ -1125,11 +1148,16 @@ async function catalogQuery(key, ttl, loader, localLoader) {
     try { local = await localLoader(); } catch (error) { catalogFailed(error); }
     if (local && Array.isArray(local.list) && local.list.length) {
       if (await saveCatalogQuery(key, local, ttl)) scheduleCatalogRefresh(key, ttl, loader);
+      pageMemSet(key, local, ttl);
       return local;
     }
   }
   const value = await loader();
-  if (value && value.partial) return value;
+  if (value && value.partial) {
+    // 首次请求 partial：不存 DB，但存 PAGE_MEM 避免每次都重试，同时保留 stale 标记让下次有机会刷新
+    pageMemSet(key, value, ttl);
+    return value;
+  }
   await saveCatalogQuery(key, value, ttl);
   pageMemSet(key, value, ttl);
   return value;
