@@ -106,6 +106,16 @@ export class AdminStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_card_status ON card_keys (status, id);
+      CREATE TABLE IF NOT EXISTS card_devices (
+        code TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        ua TEXT NOT NULL DEFAULT '',
+        ip TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (code, device_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_card_devices_seen ON card_devices (code, last_seen);
       CREATE TABLE IF NOT EXISTS admin_sessions (
         token TEXT PRIMARY KEY,
         created_at INTEGER NOT NULL,
@@ -357,7 +367,12 @@ export class AdminStore {
   }
 
   deleteCard(id) {
-    return this.db.prepare('DELETE FROM card_keys WHERE id = ?').run(Number(id)).changes > 0;
+    const row = this.db.prepare('SELECT code FROM card_keys WHERE id = ?').get(Number(id));
+    const tx = this.db.transaction(() => {
+      if (row) this.db.prepare('DELETE FROM card_devices WHERE code = ?').run(row.code);
+      return this.db.prepare('DELETE FROM card_keys WHERE id = ?').run(Number(id)).changes > 0;
+    });
+    return tx();
   }
 
   // 查询卡密当前是否有效（不核销）。授权语义：未核销或已核销且在有效期内均有效。
@@ -368,7 +383,15 @@ export class AdminStore {
 
   // 强制授权校验：未核销则原子核销（status→used、写 used_at），已核销则检查有效期。
   // 并发安全：仅在仍为 unused 时更新，命中 0 行说明被抢先核销，重读后按有效期判定。
-  authorizeCard(code) {
+  // 传入 device 时再叠加设备数限制：一卡最多 maxDevices 台活跃设备，idleMs 未活跃自动释放。
+  authorizeCard(code, device, limits) {
+    const v = this._authorizeKey(code);
+    if (!v.valid || !device || !device.id) return v;
+    const bind = this._bindDevice(str(code, 40).toUpperCase(), device, limits);
+    return bind.valid ? v : bind;
+  }
+
+  _authorizeKey(code) {
     const key = str(code, 40).toUpperCase();
     if (!key) return { valid: false, reason: '缺少授权卡密' };
     const row = this.db.prepare('SELECT * FROM card_keys WHERE code = ?').get(key);
@@ -384,6 +407,43 @@ export class AdminStore {
       return assessCard(row2, now());
     }
     return v;
+  }
+
+  // 设备绑定：已绑定刷新心跳（60 秒写库节流）；新设备在活跃名额内原子占用，
+  // 超出返回 deviceLimit。长期未活跃设备先清理释放名额。
+  _bindDevice(key, device, { maxDevices = 2, idleMs = 15 * DAY_MS } = {}) {
+    const nowMs = now();
+    const id = str(device.id, 64);
+    if (!id) return { valid: true };
+    const ua = str(device.ua || '', 200);
+    const ip = str(device.ip || '', 64);
+    const activeSince = nowMs - idleMs;
+    const existing = this.db.prepare('SELECT last_seen FROM card_devices WHERE code=? AND device_id=?').get(key, id);
+    if (existing) {
+      if (nowMs - Number(existing.last_seen) > 60000) {
+        this.db.prepare('UPDATE card_devices SET last_seen=?, ua=?, ip=? WHERE code=? AND device_id=?').run(nowMs, ua, ip, key, id);
+      }
+      return { valid: true };
+    }
+    this.db.prepare('DELETE FROM card_devices WHERE code=? AND last_seen < ?').run(key, activeSince);
+    const info = this.db.prepare(`INSERT INTO card_devices (code, device_id, first_seen, last_seen, ua, ip)
+      SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM card_devices WHERE code=? AND last_seen >= ?) < ?`)
+      .run(key, id, nowMs, nowMs, ua, ip, key, activeSince, maxDevices);
+    if (info.changes > 0) return { valid: true };
+    // 并发下另一请求可能刚插入同一设备
+    if (this.db.prepare('SELECT 1 AS x FROM card_devices WHERE code=? AND device_id=?').get(key, id)) return { valid: true };
+    return { valid: false, reason: `设备数超限：每张卡密最多 ${maxDevices} 台设备，请联系站长解绑或等待闲置设备自动释放`, deviceLimit: true };
+  }
+
+  listCardDevices(code) {
+    return this.db.prepare('SELECT device_id, first_seen, last_seen, ua, ip FROM card_devices WHERE code=? ORDER BY last_seen DESC')
+      .all(str(code, 40).toUpperCase());
+  }
+
+  unbindCardDevice(code, deviceId) {
+    const key = str(code, 40).toUpperCase();
+    if (deviceId) return this.db.prepare('DELETE FROM card_devices WHERE code=? AND device_id=?').run(key, str(deviceId, 64)).changes > 0;
+    return this.db.prepare('DELETE FROM card_devices WHERE code=?').run(key).changes >= 0;
   }
 
   // ---- 概览 ----

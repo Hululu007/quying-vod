@@ -119,6 +119,9 @@ const PAGE_SIZE = Math.max(10, Math.min(100, Number(ENV.VOD_PAGE_SIZE) || 40));
 // 否则片库列表/详情/搜索/TVBox 配置/播放解析/直播一律 401，播放受限。
 // 仅本地调试或明确公开运营时设 REQUIRE_CARD=0 关闭。
 const REQUIRE_CARD = ENV.REQUIRE_CARD !== '0';
+// 卡密设备数限制：一卡最多 N 台活跃设备，闲置超过指定天数自动释放名额。
+const CARD_MAX_DEVICES = Math.max(1, Math.min(20, Number(ENV.CARD_MAX_DEVICES) || 2));
+const CARD_DEVICE_IDLE_MS = Math.max(1, Number(ENV.CARD_DEVICE_IDLE_DAYS) || 15) * 24 * 3600 * 1000;
 // 需要授权才能访问的路径（精确匹配）。公开路径：/api/health、/api/site、/api/ads、
 // /api/card/verify、/img、/api/admin/*、/admin 与静态前端。
 const AUTH_PROTECTED_PATHS = new Set([
@@ -2163,11 +2166,11 @@ async function publicDetailPayload(rows, base, withPlay) {
   };
 }
 
-// 授权模式下把卡密拼进返回的播放地址：TVBox 等第三方客户端请求绝对播放地址时
-// 不会透传 api 的 ?code=，不带卡密会被 401 拦截；非授权模式不拼，避免卡密泄露。
-function withCardOnPlay(payload, code) {
+// 授权模式下把卡密与设备标识拼进返回的播放地址：TVBox 等第三方客户端请求绝对播放地址时
+// 不会透传 api 的 ?code=/?did=，不带卡密会被 401 拦截；非授权模式不拼，避免卡密泄露。
+function withCardOnPlay(payload, code, did) {
   if (!REQUIRE_CARD || !code || !payload || !Array.isArray(payload.list)) return payload;
-  const suffix = `&code=${encodeURIComponent(code)}`;
+  const suffix = `&code=${encodeURIComponent(code)}${did ? `&did=${encodeURIComponent(did)}` : ''}`;
   for (const item of payload.list) {
     if (!item || typeof item.vod_play_url !== 'string' || !item.vod_play_url.includes('/play.m3u8?')) continue;
     item.vod_play_url = item.vod_play_url.replace(/\/play\.m3u8\?[^#$]+/g, (link) =>
@@ -2271,11 +2274,11 @@ async function collectBatch({ pages = 3, force = false } = {}) {
 // （分片 403 是单 IP 限流而非防盗链），已移除，不再强制播放器对所有线路带它。
 const TVBOX_HEADER = { 'User-Agent': UA };
 
-function tvboxConfig(base, code) {
-  // 授权模式下把卡密注入 api 地址，TVBox 后续 list/detail/play 请求自动透传。
-  const api = code
-    ? `${base}/api.php/provide/vod?code=${encodeURIComponent(code)}`
-    : `${base}/api.php/provide/vod`;
+function tvboxConfig(base, code, did) {
+  // 授权模式下把卡密与设备标识注入 api 地址，TVBox 后续 list/detail/play 请求自动透传；
+  // 设备标识同时写入站点 header，播放等不带 query 的场景也能识别设备。
+  const cardQuery = code ? `?code=${encodeURIComponent(code)}${did ? `&did=${encodeURIComponent(did)}` : ''}` : '';
+  const api = `${base}/api.php/provide/vod${cardQuery}`;
   return {
     name: '趣影',
     sites: [{
@@ -2286,12 +2289,12 @@ function tvboxConfig(base, code) {
       searchable: 1,
       quickSearch: 1,
       filterable: 1,
-      header: TVBOX_HEADER,
+      header: did ? { ...TVBOX_HEADER, 'X-Device-Id': did } : TVBOX_HEADER,
     }],
     lives: [{
       name: '趣影直播',
       type: 0,
-      url: `${base}/live.m3u${code ? `?code=${encodeURIComponent(code)}` : ''}`,
+      url: `${base}/live.m3u${cardQuery}`,
       epg: LIVE_EPG_URL,
     }],
     parses: [],
@@ -2338,6 +2341,20 @@ function extractCardCode(req, url) {
   return '';
 }
 
+// 设备标识：?did= → X-Device-Id 头 → qy_did cookie；都没有时按 IP+UA 生成伪设备，
+// 保证未升级的老客户端也受设备数约束（换 IP/UA 会占新名额，靠活跃释放与后台解绑兜底）。
+function extractDeviceId(req, url) {
+  const clean = (v) => String(v || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  const q = clean(url.searchParams.get('did'));
+  if (q) return q;
+  const h = clean(req.headers['x-device-id']);
+  if (h) return h;
+  const c = clean(parseCookies(req).qy_did);
+  if (c) return c;
+  const ua = String(req.headers['user-agent'] || '');
+  return 'auto-' + crypto.createHash('sha1').update(`${clientIp(req)}|${ua}`).digest('hex').slice(0, 16);
+}
+
 // 卡密强制授权中间件。返回 true 放行，false 表示已写入 401/503 响应，调用方应直接 return。
 async function enforceCardAuth(req, res, p, url) {
   if (!REQUIRE_CARD || !AUTH_PROTECTED_PATHS.has(p)) return true;
@@ -2347,7 +2364,11 @@ async function enforceCardAuth(req, res, p, url) {
     sendJson(res, 503, { ok: false, error: '授权未启用：数据库不可用' });
     return false;
   }
-  const result = await STORES.adminStore.authorizeCard(extractCardCode(req, url));
+  // TVBox 配置下载只验卡密不占设备名额：配置里的 did 在下载时才生成，
+  // 若此处按 auto 设备绑定，客户端随后用新 did 访问会重复占名额。
+  const device = p === '/api/vod/tvbox' ? null
+    : { id: extractDeviceId(req, url), ua: String(req.headers['user-agent'] || ''), ip: clientIp(req) };
+  const result = await STORES.adminStore.authorizeCard(extractCardCode(req, url), device, { maxDevices: CARD_MAX_DEVICES, idleMs: CARD_DEVICE_IDLE_MS });
   if (!result.valid) {
     sendJson(res, 401, { ok: false, error: result.reason || '需要有效授权卡密', code: 401 });
     return false;
@@ -2675,6 +2696,26 @@ async function handleAdmin(req, res, p, url) {
       const body = await readJsonBody(req);
       const codes = await STORES.adminStore.generateCards(body);
       sendJson(res, 200, { ok: true, codes });
+      return;
+    }
+    // 已绑设备查看与解绑：deviceId 为空时解绑该卡全部设备
+    if (p === '/api/admin/cards/devices' && method === 'GET') {
+      const code = (url.searchParams.get('code') || '').trim();
+      if (!code) { sendJson(res, 400, { ok: false, error: 'code is required' }); return; }
+      sendJson(res, 200, {
+        ok: true,
+        maxDevices: CARD_MAX_DEVICES,
+        idleDays: Math.round(CARD_DEVICE_IDLE_MS / (24 * 3600 * 1000)),
+        devices: await STORES.adminStore.listCardDevices(code),
+      });
+      return;
+    }
+    if (p === '/api/admin/cards/unbind' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const code = String(body.code || '').trim();
+      if (!code) { sendJson(res, 400, { ok: false, error: 'code is required' }); return; }
+      await STORES.adminStore.unbindCardDevice(code, String(body.deviceId || '').trim());
+      sendJson(res, 200, { ok: true });
       return;
     }
     if (p === '/api/admin/cards/export' && method === 'GET') {
@@ -3212,7 +3253,15 @@ async function handleRequest(req, res) {
   if (p === '/api/vod/tvbox') {
     // 非授权模式不把卡密写进配置，避免公开配置里泄露卡密
     const code = REQUIRE_CARD ? extractCardCode(req, url) : '';
-    sendJsonCacheable(res, 200, tvboxConfig(base, code), { sMaxAge: 3600, maxAge: 60 });
+    // 授权模式为每份配置注入设备标识（?did= 复用，否则新发）。响应走 no-store：
+    // 若被 CDN 缓存，不同设备会拿到同一 did，设备名额统计就失效了。
+    if (REQUIRE_CARD) {
+      const rawDid = String(url.searchParams.get('did') || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+      const did = rawDid || `d${crypto.randomUUID().replace(/-/g, '')}`;
+      sendJson(res, 200, tvboxConfig(base, code, did));
+      return;
+    }
+    sendJsonCacheable(res, 200, tvboxConfig(base, '', ''), { sMaxAge: 3600, maxAge: 60 });
     return;
   }
 
@@ -3460,7 +3509,7 @@ async function handleRequest(req, res) {
         return;
       }
       const rows = await fetchDetail(ids);
-      sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url)), { sMaxAge: 3600 });
+      sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url), extractDeviceId(req, url)), { sMaxAge: 3600 });
       return;
     } catch (e) {
       console.warn(`[quying] detail 502 ids=${(url.searchParams.get('ids') || '').slice(0, 120)}: ${String((e && e.message) || e)}`);
@@ -3477,12 +3526,12 @@ async function handleRequest(req, res) {
     try {
       if (ac === 'detail' && ID_LIST_RE.test(ids)) {
         const rows = await fetchDetail(ids);
-        sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url)), { sMaxAge: 900 });
+        sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url), extractDeviceId(req, url)), { sMaxAge: 900 });
         return;
       }
       if (ac === 'detail' && wd) {
         const data = await fetchSearch(wd.slice(0, 60), url.searchParams.get('pg'), true);
-        sendJsonCacheable(res, 200, withCardOnPlay(await publicListPayload(data, base, true, { wd }), extractCardCode(req, url)), { sMaxAge: 300 });
+        sendJsonCacheable(res, 200, withCardOnPlay(await publicListPayload(data, base, true, { wd }), extractCardCode(req, url), extractDeviceId(req, url)), { sMaxAge: 300 });
         return;
       }
       if (ac === 'detail') {
@@ -3495,7 +3544,7 @@ async function handleRequest(req, res) {
         sendJsonCacheable(res, 200, withCardOnPlay(await publicListPayload(data, base, true, {
           t: url.searchParams.get('t'),
           year: parseYear(url.searchParams.get('year')),
-        }), extractCardCode(req, url)), { sMaxAge: 300 });
+        }), extractCardCode(req, url), extractDeviceId(req, url)), { sMaxAge: 300 });
         return;
       }
       const data = await fetchList({

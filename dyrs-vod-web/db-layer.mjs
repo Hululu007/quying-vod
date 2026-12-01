@@ -9,6 +9,7 @@ const ADMIN_METHODS = [
   'listAds', 'publicAds', 'createAd', 'updateAd', 'deleteAd',
   'generateCards', 'listCards', 'exportCards', 'setCardStatus', 'deleteCard',
   'verifyCard', 'authorizeCard', 'overview',
+  'listCardDevices', 'unbindCardDevice',
   'listManualVods', 'saveManualVod', 'deleteManualVod',
 ];
 

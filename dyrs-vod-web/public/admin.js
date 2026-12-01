@@ -391,7 +391,63 @@
     panel.appendChild(cardFilterBar());
     const host = el('div', { id: 'cardsTableHost', class: 'panel-card' });
     panel.appendChild(host);
+    panel.appendChild(el('div', { id: 'cardDevicesHost', class: 'panel-card' }));
     await renderCardsTable(host);
+  }
+
+  // 已绑设备面板：查看每张卡密的设备占用，支持单台/全部解绑
+  async function showCardDevices(code) {
+    const host = document.getElementById('cardDevicesHost');
+    if (!host) return;
+    clear(host);
+    host.appendChild(el('p', { class: 'desc' }, '加载设备中…'));
+    try {
+      const data = await api(`/api/admin/cards/devices?code=${encodeURIComponent(code)}`);
+      clear(host);
+      host.appendChild(el('h3', {}, `设备绑定 · ${code}`));
+      host.appendChild(el('p', { class: 'desc' },
+        `每张卡密最多 ${data.maxDevices} 台活跃设备，闲置 ${data.idleDays} 天自动释放名额；也可在此手动解绑。`));
+      if (!data.devices.length) {
+        host.appendChild(el('div', { class: 'empty' }, '暂无绑定设备'));
+        return;
+      }
+      const rows = data.devices.map((d) => el('tr', {}, [
+        el('td', {}, el('span', { class: 'code', title: d.device_id }, d.device_id.length > 20 ? `${d.device_id.slice(0, 20)}…` : d.device_id)),
+        el('td', {}, d.ip || '—'),
+        el('td', {}, el('span', { title: d.ua }, d.ua ? (d.ua.length > 36 ? `${d.ua.slice(0, 36)}…` : d.ua) : '—')),
+        el('td', {}, fmtTime(d.last_seen)),
+        el('td', {}, el('button', {
+          class: 'btn small danger',
+          onclick: async () => {
+            try {
+              await api('/api/admin/cards/unbind', { method: 'POST', body: { code, deviceId: d.device_id } });
+              toast('已解绑');
+              showCardDevices(code);
+            } catch (error) { toast(error.message, 'err'); }
+          },
+        }, '解绑')),
+      ]));
+      host.appendChild(el('div', { class: 'table-wrap' }, el('table', { class: 'data' }, [
+        el('thead', {}, el('tr', {}, ['设备标识', 'IP', 'UA', '最近活跃', '操作'].map((h) => el('th', {}, h)))),
+        el('tbody', {}, rows),
+      ])));
+      host.appendChild(el('div', { class: 'actions', style: 'margin-top:12px' }, [
+        el('button', {
+          class: 'btn small ghost',
+          onclick: async () => {
+            if (!confirm(`确定解绑 ${code} 的全部设备？`)) return;
+            try {
+              await api('/api/admin/cards/unbind', { method: 'POST', body: { code } });
+              toast('已全部解绑');
+              showCardDevices(code);
+            } catch (error) { toast(error.message, 'err'); }
+          },
+        }, '全部解绑'),
+      ]));
+    } catch (error) {
+      clear(host);
+      host.appendChild(el('div', { class: 'empty' }, `加载失败：${error.message}`));
+    }
   }
 
   async function renderCardsTable(host) {
@@ -412,6 +468,10 @@
         el('td', {}, card.note || '—'),
         el('td', {}, fmtTime(card.createdAt)),
         el('td', {}, el('div', { class: 'actions' }, [
+          el('button', {
+            class: 'btn small ghost',
+            onclick: () => showCardDevices(card.code),
+          }, '设备'),
           el('button', {
             class: 'btn small ghost',
             onclick: async () => {

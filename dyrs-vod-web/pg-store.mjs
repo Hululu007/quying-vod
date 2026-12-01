@@ -172,6 +172,16 @@ const SCHEMA = [
      created_at BIGINT NOT NULL
    )`,
   'CREATE INDEX IF NOT EXISTS idx_card_status ON card_keys (status, id)',
+  `CREATE TABLE IF NOT EXISTS card_devices (
+     code VARCHAR(64) NOT NULL,
+     device_id VARCHAR(64) NOT NULL,
+     first_seen BIGINT NOT NULL,
+     last_seen BIGINT NOT NULL,
+     ua VARCHAR(200) NOT NULL DEFAULT '',
+     ip VARCHAR(64) NOT NULL DEFAULT '',
+     PRIMARY KEY (code, device_id)
+   )`,
+  'CREATE INDEX IF NOT EXISTS idx_card_devices_seen ON card_devices (code, last_seen)',
   `CREATE TABLE IF NOT EXISTS admin_sessions (
      token VARCHAR(64) PRIMARY KEY,
      created_at BIGINT NOT NULL,
@@ -859,6 +869,8 @@ export class PgAdminStore {
   }
 
   async deleteCard(id) {
+    const rows = await this._q('SELECT code FROM card_keys WHERE id = $1', [Number(id)]);
+    if (rows[0]) await this.pool.query('DELETE FROM card_devices WHERE code = $1', [rows[0].code]);
     const result = await this.pool.query('DELETE FROM card_keys WHERE id = $1', [Number(id)]);
     return result.rowCount > 0;
   }
@@ -871,7 +883,15 @@ export class PgAdminStore {
 
   // 强制授权校验：未核销则原子核销（status→used、写 used_at），已核销则检查有效期。
   // 并发安全：仅在仍为 unused 时更新，命中 0 行说明被抢先核销，重读后按有效期判定。
-  async authorizeCard(code) {
+  // 传入 device 时再叠加设备数限制：一卡最多 maxDevices 台活跃设备，idleMs 未活跃自动释放。
+  async authorizeCard(code, device, limits) {
+    const v = await this._authorizeKey(code);
+    if (!v.valid || !device || !device.id) return v;
+    const bind = await this._bindDevice(str(code, 40).toUpperCase(), device, limits);
+    return bind.valid ? v : bind;
+  }
+
+  async _authorizeKey(code) {
     const key = str(code, 40).toUpperCase();
     if (!key) return { valid: false, reason: '缺少授权卡密' };
     const rows = await this._q('SELECT * FROM card_keys WHERE code = $1', [key]);
@@ -890,6 +910,50 @@ export class PgAdminStore {
       return assessCard(rows2[0], now());
     }
     return v;
+  }
+
+  // 设备绑定：已绑定刷新心跳（60 秒写库节流）；新设备在活跃名额内原子占用，
+  // 超出返回 deviceLimit。长期未活跃设备先清理释放名额。
+  async _bindDevice(key, device, { maxDevices = 2, idleMs = 15 * DAY_MS } = {}) {
+    const nowMs = now();
+    const id = str(device.id, 64);
+    if (!id) return { valid: true };
+    const ua = str(device.ua || '', 200);
+    const ip = str(device.ip || '', 64);
+    const activeSince = nowMs - idleMs;
+    const existing = await this._q('SELECT last_seen FROM card_devices WHERE code=$1 AND device_id=$2', [key, id]);
+    if (existing[0]) {
+      if (nowMs - Number(existing[0].last_seen) > 60000) {
+        await this.pool.query('UPDATE card_devices SET last_seen=$1, ua=$2, ip=$3 WHERE code=$4 AND device_id=$5', [nowMs, ua, ip, key, id]);
+      }
+      return { valid: true };
+    }
+    await this.pool.query('DELETE FROM card_devices WHERE code=$1 AND last_seen < $2', [key, activeSince]);
+    const info = await this.pool.query(
+      `INSERT INTO card_devices (code, device_id, first_seen, last_seen, ua, ip)
+       SELECT $1,$2,$3,$4,$5,$6 WHERE (SELECT count(*) FROM card_devices WHERE code=$1 AND last_seen >= $7) < $8
+       ON CONFLICT (code, device_id) DO NOTHING`,
+      [key, id, nowMs, nowMs, ua, ip, activeSince, maxDevices],
+    );
+    if (info.rowCount > 0) return { valid: true };
+    // 并发下另一请求可能刚插入同一设备
+    const raced = await this._q('SELECT 1 AS x FROM card_devices WHERE code=$1 AND device_id=$2', [key, id]);
+    if (raced[0]) return { valid: true };
+    return { valid: false, reason: `设备数超限：每张卡密最多 ${maxDevices} 台设备，请联系站长解绑或等待闲置设备自动释放`, deviceLimit: true };
+  }
+
+  async listCardDevices(code) {
+    return this._q('SELECT device_id, first_seen, last_seen, ua, ip FROM card_devices WHERE code=$1 ORDER BY last_seen DESC', [str(code, 40).toUpperCase()]);
+  }
+
+  async unbindCardDevice(code, deviceId) {
+    const key = str(code, 40).toUpperCase();
+    if (deviceId) {
+      const res = await this.pool.query('DELETE FROM card_devices WHERE code=$1 AND device_id=$2', [key, str(deviceId, 64)]);
+      return res.rowCount > 0;
+    }
+    await this.pool.query('DELETE FROM card_devices WHERE code=$1', [key]);
+    return true;
   }
 
   async overview() {

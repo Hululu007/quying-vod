@@ -89,14 +89,29 @@
 
   // ---- 授权卡密：本地存储 + 所有本站 API 请求自动透传 ----
   const CARD_KEY = 'qy_card_code';
+  const DEVICE_KEY = 'qy_device_id';
   function cardCode() {
     try { return (localStorage.getItem(CARD_KEY) || '').trim(); } catch { return ''; }
+  }
+  // 设备标识：首次访问生成并持久化；cookie 兜底让浏览器原生请求（视频、直接打开
+  // 播放地址）也能携带，配合服务端一卡多机限制。
+  function deviceId() {
+    let id = '';
+    try { id = (localStorage.getItem(DEVICE_KEY) || '').trim(); } catch {}
+    if (!id) {
+      id = 'd' + (window.crypto && crypto.randomUUID
+        ? crypto.randomUUID().replace(/-/g, '')
+        : String(Math.random()).slice(2) + Date.now().toString(36));
+      try { localStorage.setItem(DEVICE_KEY, id); } catch {}
+    }
+    try { document.cookie = `qy_did=${id}; max-age=31536000; path=/; samesite=lax`; } catch {}
+    return id;
   }
   function withCode(path) {
     const c = cardCode();
     if (!c || !/^\//.test(path)) return path;
     const sep = path.includes('?') ? '&' : '?';
-    return `${path}${sep}code=${encodeURIComponent(c)}`;
+    return `${path}${sep}code=${encodeURIComponent(c)}&did=${deviceId()}`;
   }
   function showCardDialog(message) {
     return new Promise((resolve) => {
@@ -1718,6 +1733,7 @@
       const urlCode = bootParams.get('code');
       if (urlCode) localStorage.setItem(CARD_KEY, urlCode.trim());
     } catch {}
+    deviceId();
     try {
       const conf = await api('/api/site');
       site = { ...site, ...conf };
