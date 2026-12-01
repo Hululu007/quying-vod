@@ -300,6 +300,11 @@ export class CatalogStore {
     `).all(...list);
   }
 
+  flushQueries() {
+    const info = this.db.prepare('DELETE FROM queries').run();
+    return Number((info && info.changes) || 0);
+  }
+
   close() {
     this.db.close();
   }

@@ -2198,6 +2198,27 @@ async function handleAdmin(req, res, p, url) {
     return;
   }
 
+  // 运维：清空查询快照，强制下次请求重新采集（vods 元数据保留）。
+  if (p === '/api/admin/flush-catalog' && method === 'POST') {
+    let body = {};
+    try { body = await readJsonBody(req); } catch { body = {}; }
+    if (!await adminToken(req)) {
+      const settings = await STORES.adminStore.getSettings();
+      const expected = String(settings.collect_token || '');
+      const given = String(body.token || url.searchParams.get('token') || '');
+      if (!expected || !safeEqual(given, expected)) {
+        sendJson(res, 401, { ok: false, error: '密钥无效' });
+        return;
+      }
+    }
+    const count = STORES.catalogStore && typeof STORES.catalogStore.flushQueries === 'function'
+      ? await STORES.catalogStore.flushQueries()
+      : 0;
+    czCache.clear(); PAGE_MEM.clear();
+    sendJson(res, 200, { ok: true, flushed: count });
+    return;
+  }
+
   const token = await adminToken(req);
   if (!token) {
     sendJson(res, 401, { ok: false, error: '请先登录' });

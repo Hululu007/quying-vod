@@ -521,6 +521,11 @@ export class PgCatalogStore {
     );
   }
 
+  async flushQueries() {
+    const result = await this.pool.query('DELETE FROM queries');
+    return Number((result && result.rowCount) || 0);
+  }
+
   async close() {
     await this.pool.end();
   }
