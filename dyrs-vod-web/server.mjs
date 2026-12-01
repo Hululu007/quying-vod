@@ -533,9 +533,57 @@ function liveSegSig(secret, target) {
   return crypto.createHmac('sha256', String(secret)).update(String(target)).digest('hex').slice(0, 32);
 }
 
-// ---- 网页点播代理：清单 / 子清单 / 分片 / 密钥 全部改写为本站签名地址，隐藏上游域名 ----
-function vodProxySig(secret, target) {
+// ---- 网页点播代理：清单 / 子清单 / 分片 / 密钥 全部改写为本站加密令牌地址，隐藏上游域名 ----
+// 用 AES-256-GCM 把目标地址加密成不透明令牌：既不可见上游地址，也无法伪造（GCM 自带认证）。
+function b64urlEncode(buf) {
+  return Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64urlDecode(text) {
+  const normalized = String(text || '').replace(/-/g, '+').replace(/_/g, '/');
+  return Buffer.from(normalized + '='.repeat((4 - (normalized.length % 4)) % 4), 'base64');
+}
+
+function vodTokenKey(secret) {
+  return crypto.createHash('sha256').update(`vod-token:${secret}`).digest();
+}
+
+function vodToken(secret, target) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', vodTokenKey(secret), iv);
+  const enc = Buffer.concat([cipher.update(String(target), 'utf8'), cipher.final()]);
+  return b64urlEncode(Buffer.concat([iv, enc, cipher.getAuthTag()]));
+}
+
+function vodFromToken(secret, token) {
+  try {
+    const raw = b64urlDecode(token);
+    if (raw.length < 12 + 16 + 1) return '';
+    const decipher = crypto.createDecipheriv('aes-256-gcm', vodTokenKey(secret), raw.subarray(0, 12));
+    decipher.setAuthTag(raw.subarray(raw.length - 16));
+    const plain = Buffer.concat([decipher.update(raw.subarray(12, raw.length - 16)), decipher.final()]).toString('utf8');
+    return /^https?:\/\//i.test(plain) ? plain : '';
+  } catch { return ''; }
+}
+
+// 极端情况下（运行时不支持 AES-GCM 时）退回 HMAC 签名方案，保证播放不断
+let VOD_TOKEN_CIPHER_OK = true;
+function vodHmacSig(secret, target) {
   return crypto.createHmac('sha256', `vod:${secret}`).update(String(target)).digest('hex').slice(0, 32);
+}
+function vodLink(secret, base, kind, target) {
+  if (VOD_TOKEN_CIPHER_OK) {
+    try { return `${base}/${kind}?t=${vodToken(secret, target)}`; } catch { VOD_TOKEN_CIPHER_OK = false; }
+  }
+  return `${base}/${kind}?u=${encodeURIComponent(target)}&sig=${vodHmacSig(secret, target)}`;
+}
+function vodTargetFromRequest(secret, url) {
+  const fromToken = vodFromToken(secret, url.searchParams.get('t') || '');
+  if (fromToken) return fromToken;
+  const raw = url.searchParams.get('u') || '';
+  const sig = url.searchParams.get('sig') || '';
+  if (raw && sig && safeEqual(sig, vodHmacSig(secret, raw))) return raw;
+  return '';
 }
 
 function vodUpstreamHeaders(target) {
@@ -562,7 +610,7 @@ function rewriteVodPlaylist(text, base, secret, manifestUrl) {
     if (value.startsWith('//')) { try { return new URL(manifestUrl).protocol + value; } catch { return value; } }
     return absolutePlaylistUri(value, manifestUrl);
   };
-  const link = (kind, target) => `${base}/${kind}?u=${encodeURIComponent(target)}&sig=${vodProxySig(secret, target)}`;
+  const link = (kind, target) => vodLink(secret, base, kind, target);
   return String(text).split(/\r?\n/).map((raw) => {
     const trimmed = raw.trim();
     if (!trimmed) return raw;
@@ -3115,11 +3163,9 @@ async function handleRequest(req, res) {
   // 点播代理的三个落地端点：只认服务端签发过的签名链接（不必再进卡密校验）
   if (p === '/vod-pl' || p === '/vod-seg' || p === '/vod-key') {
     if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
-    const target = url.searchParams.get('u') || '';
-    const sig = url.searchParams.get('sig') || '';
-    if (!sig || !vodUrlAllowed(target)) { sendJson(res, 403, { ok: false, error: 'forbidden' }); return; }
     const secret = await liveSegSecret();
-    if (!safeEqual(sig, vodProxySig(secret, target))) { sendJson(res, 403, { ok: false, error: 'invalid signature' }); return; }
+    const target = vodTargetFromRequest(secret, url);
+    if (!target || !vodUrlAllowed(target)) { sendJson(res, 403, { ok: false, error: 'forbidden' }); return; }
     if (p === '/vod-pl') {
       try {
         const text = await fetchVodPlaylist(target, base, secret);
