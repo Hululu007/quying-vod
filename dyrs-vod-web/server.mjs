@@ -1233,6 +1233,11 @@ async function drainCatalogRefresh() {
         catalogRefreshRetryAt.set(task.key, Date.now() + UPSTREAM_COOLDOWN_MS);
         continue;
       }
+      // 后台刷新同样不能用精简行覆盖库里的完整结果，稍后重试。
+      if (value && (task.key.startsWith('list:') || task.key.startsWith('search:')) && listIsSlim(value.list)) {
+        catalogRefreshRetryAt.set(task.key, Date.now() + UPSTREAM_COOLDOWN_MS);
+        continue;
+      }
       catalogRefreshRetryAt.delete(task.key);
       if (!(await saveCatalogQuery(task.key, value, task.ttl))) {
         catalogRefreshRetryAt.set(task.key, Date.now() + UPSTREAM_COOLDOWN_MS);
@@ -1263,18 +1268,21 @@ function scheduleCatalogRefresh(key, ttl, loader) {
 const PAGE_MEM = new Map();
 const PAGE_MEM_MAX = 6 * 60 * 60 * 1000;
 const PAGE_MEM_KEYS_MAX = 400;
+// 精简行/部分成功的结果只做短缓存：既避免每个请求都回源，也不会把缺字段的页面钉住 60 分钟。
+const PAGE_MEM_SHORT_MS = 120000;
 
 function pageMemGet(key) {
   const entry = PAGE_MEM.get(key);
   if (!entry) return null;
   if (entry.exp <= Date.now()) { PAGE_MEM.delete(key); return null; }
-  return entry.value;
+  return entry;
 }
 
-function pageMemSet(key, value, ttl) {
+function pageMemSet(key, value, ttl, { short = false } = {}) {
   if (!value) return;
   if (PAGE_MEM.size >= PAGE_MEM_KEYS_MAX) PAGE_MEM.clear();
-  PAGE_MEM.set(key, { value, exp: Date.now() + Math.min(Math.max(ttl, 60000), PAGE_MEM_MAX) });
+  const life = short ? PAGE_MEM_SHORT_MS : Math.min(Math.max(ttl, 60000), PAGE_MEM_MAX);
+  PAGE_MEM.set(key, { value, exp: Date.now() + life, short });
 }
 
 // 上游 ac=list 精简行：详情未补全时没有海报。这里只看 vod_pic（页面最直观的缺失信号），
@@ -1294,8 +1302,11 @@ async function catalogQuery(key, ttl, loader, localLoader) {
   // 只有片库列表（list:/search）需要「精简行」兜底；频道池/榜单等键不参与，
   // 避免个别本来就没海报的条目导致反复回源。
   const guardSlim = key.startsWith('list:') || key.startsWith('search:');
+  const slimOf = (value) => guardSlim && Boolean(value && listIsSlim(value.list));
+  const shortLived = (value) => Boolean(value && (value.partial || slimOf(value)));
+  // 短缓存（精简行/部分成功）只在 2 分钟内兜底，避免每个请求都回源打爆上游。
   const memo = pageMemGet(key);
-  if (memo && !(guardSlim && listIsSlim(memo.list))) return memo;
+  if (memo) return memo.value;
   const cached = await readCatalogQuery(key);
   if (cached) {
     const slimCached = guardSlim && cachedIsSlim(cached);
@@ -1305,11 +1316,18 @@ async function catalogQuery(key, ttl, loader, localLoader) {
     if (ENV.VERCEL || isWorkers) {
       try {
         const value = await loader();
-        // 部分成功：优先继续用旧缓存（仅当旧缓存完整时），避免缺失源的数据覆盖完整结果。
-        if (value && value.partial && !slimCached) return cached.value;
+        if (value && shortLived(value)) {
+          // 旧缓存完整：不用精简/部分结果覆盖它，继续沿用旧缓存
+          if (!slimCached) {
+            pageMemSet(key, cached.value, ttl);
+            return cached.value;
+          }
+          // 旧缓存本身也坏：先把这次结果短缓存，避免每个请求都打上游
+          pageMemSet(key, value, ttl, { short: true });
+          return value;
+        }
         if (value) {
-          // 完整结果 → 存 DB + PAGE_MEM；旧缓存已坏 + partial → 仅存 PAGE_MEM
-          if (!value.partial) await saveCatalogQuery(key, value, ttl);
+          await saveCatalogQuery(key, value, ttl);
           pageMemSet(key, value, ttl);
         }
         return value;
@@ -1324,16 +1342,17 @@ async function catalogQuery(key, ttl, loader, localLoader) {
   if (STORES.catalogStore && localLoader) {
     let local = null;
     try { local = await localLoader(); } catch (error) { catalogFailed(error); }
-    if (local && Array.isArray(local.list) && local.list.length) {
+    // 本地库的精简行不能直接返回／落库，继续走实时采集补全
+    if (local && Array.isArray(local.list) && local.list.length && !slimOf(local)) {
       if (await saveCatalogQuery(key, local, ttl)) scheduleCatalogRefresh(key, ttl, loader);
       pageMemSet(key, local, ttl);
       return local;
     }
   }
   const value = await loader();
-  if (value && value.partial) {
-    // 首次请求 partial：不存 DB，但存 PAGE_MEM 避免每次都重试，同时保留 stale 标记让下次有机会刷新
-    pageMemSet(key, value, ttl);
+  if (shortLived(value)) {
+    // 精简/部分成功：不落库，只做短缓存，下次请求再尝试补全
+    pageMemSet(key, value, ttl, { short: true });
     return value;
   }
   await saveCatalogQuery(key, value, ttl);
