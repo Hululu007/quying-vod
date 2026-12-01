@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import zlib from 'node:zlib';
 
+// 线上默认强制卡密；测试聚焦公开行为，显式关闭授权。
+process.env.REQUIRE_CARD = '0';
+
 function listen(server) {
   return new Promise((resolve, reject) => {
     server.once('error', reject);

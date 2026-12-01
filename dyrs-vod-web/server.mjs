@@ -115,9 +115,10 @@ const TYPE_NAMES = {
 const PUBLIC_URL = (ENV.PUBLIC_URL || '').replace(/\/+$/, '');
 const UPSTREAM_TIMEOUT_MS = Number(ENV.UPSTREAM_TIMEOUT_MS) || 5000;
 const PAGE_SIZE = Math.max(10, Math.min(100, Number(ENV.VOD_PAGE_SIZE) || 40));
-// 卡密强制授权开关：设为 1 时，片库列表/详情/搜索/TVBox 配置/播放解析均需携带有效卡密。
-// 默认关闭，保持向后兼容；线上 Vercel 配置 REQUIRE_CARD=1 开启。
-const REQUIRE_CARD = ENV.REQUIRE_CARD === '1';
+// 卡密强制授权：默认开启。外部采集/播放调用必须携带有效卡密（?code= / X-Auth-Code / qy_card），
+// 否则片库列表/详情/搜索/TVBox 配置/播放解析/直播一律 401，播放受限。
+// 仅本地调试或明确公开运营时设 REQUIRE_CARD=0 关闭。
+const REQUIRE_CARD = ENV.REQUIRE_CARD !== '0';
 // 需要授权才能访问的路径（精确匹配）。公开路径：/api/health、/api/site、/api/ads、
 // /api/card/verify、/img、/api/admin/*、/admin 与静态前端。
 const AUTH_PROTECTED_PATHS = new Set([
