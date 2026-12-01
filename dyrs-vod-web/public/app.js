@@ -861,7 +861,10 @@
         const grp = el('div', { class: 'source-group' }, [el('div', { class: 'src-name' }, s.name)]);
         const eps = el('div', { class: 'episodes' });
         s.episodes.forEach((ep) => {
-          eps.appendChild(el('span', { class: 'ep', title: ep.url, onclick: () => window.open(ep.url, '_blank', 'noopener') }, ep.name));
+          // 网页播放走 /watch.m3u8（服务端改写清单+分片签名），不再 302 暴露上游地址；
+          // TVBox / 客户端仍使用 detail 里的 /play.m3u8 直链。
+          const watchUrl = ep.url.startsWith('/play.m3u8') ? ep.url.replace('/play.m3u8', '/watch.m3u8') : ep.url;
+          eps.appendChild(el('span', { class: 'ep', title: watchUrl, onclick: () => window.open(watchUrl, '_blank', 'noopener') }, ep.name));
         });
         grp.appendChild(eps);
         playWrap.appendChild(grp);

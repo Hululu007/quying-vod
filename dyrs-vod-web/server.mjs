@@ -125,7 +125,7 @@ const AUTH_PROTECTED_PATHS = new Set([
   '/api/vod/list', '/api/vod/search', '/api/vod/detail',
   '/api/vod/kan', '/api/vod/channels', '/api/vod/channel',
   '/api.php/provide/vod', '/vod',
-  '/play.m3u8', '/resolve',
+  '/play.m3u8', '/watch.m3u8', '/resolve',
   '/api/live/groups', '/api/live/channels', '/live.m3u',
 ]);
 // Upstream providers cap every page at 20 rows regardless of the limit param.
@@ -531,6 +531,74 @@ async function liveSegSecret() {
 
 function liveSegSig(secret, target) {
   return crypto.createHmac('sha256', String(secret)).update(String(target)).digest('hex').slice(0, 32);
+}
+
+// ---- 网页点播代理：清单 / 子清单 / 分片 / 密钥 全部改写为本站签名地址，隐藏上游域名 ----
+function vodProxySig(secret, target) {
+  return crypto.createHmac('sha256', `vod:${secret}`).update(String(target)).digest('hex').slice(0, 32);
+}
+
+function vodUpstreamHeaders(target) {
+  let referer = '';
+  try { const u = new URL(target); referer = `${u.protocol}//${u.host}/`; } catch { /* 非法 URL 忽略 */ }
+  return { 'User-Agent': UA, Accept: '*/*', ...(referer ? { Referer: referer } : {}) };
+}
+
+function vodUrlAllowed(raw) {
+  let parsed;
+  try { parsed = new URL(raw); } catch { return false; }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+  if (ENV.ALLOW_LOCAL_PROXY === '1') return true;
+  return !isPrivateHost(parsed.hostname);
+}
+
+// 把上游清单改写成「本站签名链接」：
+// 主清单里的变体地址 → /vod-pl；媒体清单里的分片 → /vod-seg；
+// #EXT-X-KEY / #EXT-X-MAP 的 URI → /vod-key；#EXT-X-MEDIA / I-FRAME 的 URI → /vod-pl。
+function rewriteVodPlaylist(text, base, secret, manifestUrl) {
+  const isMaster = /#EXT-X-STREAM-INF/i.test(text);
+  const absolute = (value) => {
+    if (/^https?:\/\//i.test(value)) return value;
+    if (value.startsWith('//')) { try { return new URL(manifestUrl).protocol + value; } catch { return value; } }
+    return absolutePlaylistUri(value, manifestUrl);
+  };
+  const link = (kind, target) => `${base}/${kind}?u=${encodeURIComponent(target)}&sig=${vodProxySig(secret, target)}`;
+  return String(text).split(/\r?\n/).map((raw) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return raw;
+    if (trimmed.startsWith('#')) {
+      return raw.replace(/URI="([^"]*)"/g, (_match, uri) => {
+        const target = absolute(uri);
+        const kind = /^#EXT-X-(KEY|MAP)/i.test(trimmed) ? 'vod-key' : 'vod-pl';
+        return `URI="${link(kind, target)}"`;
+      });
+    }
+    return link(isMaster ? 'vod-pl' : 'vod-seg', absolute(trimmed));
+  }).join('\n');
+}
+
+async function fetchVodPlaylist(target, base, secret) {
+  const r = await httpGetText(target, {
+    headers: { ...vodUpstreamHeaders(target), Accept: 'application/vnd.apple.mpegurl,application/x-mpegURL,*/*', 'Accept-Encoding': 'identity' },
+    timeout: UPSTREAM_TIMEOUT_MS,
+    deadline: Date.now() + UPSTREAM_TIMEOUT_MS,
+    followRedirects: true,
+  });
+  if (r.error || r.status < 200 || r.status >= 300) {
+    const error = new Error('media playlist unavailable');
+    error.status = 502;
+    throw error;
+  }
+  let body = (r.body || Buffer.alloc(0)).toString('utf8').replace(/^\uFEFF/, '');
+  if (!body.trimStart().startsWith('#EXTM3U')) {
+    const error = new Error('not an m3u8');
+    error.status = 502;
+    throw error;
+  }
+  const mediaUrl = new URL(target);
+  const adRule = m3u8AdRule(mediaUrl);
+  if (adRule) body = filterM3u8(body, mediaUrl, adRule);
+  return rewriteVodPlaylist(body, base, secret, target);
 }
 
 // signTarget 可选：提供时给每个分片地址追加 &sig=，/live-seg 侧据此校验。
@@ -3012,6 +3080,80 @@ async function handleRequest(req, res) {
     // 非授权模式不把卡密写进配置，避免公开配置里泄露卡密
     const code = REQUIRE_CARD ? extractCardCode(req, url) : '';
     sendJsonCacheable(res, 200, tvboxConfig(base, code), { sMaxAge: 3600, maxAge: 60 });
+    return;
+  }
+
+  // ---- 网页点播代理：/watch.m3u8 返回本站改写的清单，播放器不再接触上游域名 ----
+  if (p === '/watch.m3u8') {
+    if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+    const id = String(url.searchParams.get('id') || '').trim();
+    const seq = String(url.searchParams.get('p') || '0').trim();
+    if (!PLAY_ID_RE.test(id) || !/^\d{1,5}$/.test(seq)) { sendJson(res, 400, { ok: false, error: 'id/p required' }); return; }
+    let resolved;
+    try {
+      resolved = await resolvePlayback(id, Number(seq), url.searchParams.get('r') === '1');
+    } catch (error) {
+      sendJson(res, error.status || 502, { ok: false, error: String((error && error.message) || error) });
+      return;
+    }
+    const secret = await liveSegSecret();
+    try {
+      const text = await fetchVodPlaylist(resolved.media.toString(), base, secret);
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+        'Content-Length': Buffer.byteLength(text),
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(text);
+    } catch (error) {
+      sendJson(res, (error && error.status) || 502, { ok: false, error: String((error && error.message) || error) });
+    }
+    return;
+  }
+
+  // 点播代理的三个落地端点：只认服务端签发过的签名链接（不必再进卡密校验）
+  if (p === '/vod-pl' || p === '/vod-seg' || p === '/vod-key') {
+    if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+    const target = url.searchParams.get('u') || '';
+    const sig = url.searchParams.get('sig') || '';
+    if (!sig || !vodUrlAllowed(target)) { sendJson(res, 403, { ok: false, error: 'forbidden' }); return; }
+    const secret = await liveSegSecret();
+    if (!safeEqual(sig, vodProxySig(secret, target))) { sendJson(res, 403, { ok: false, error: 'invalid signature' }); return; }
+    if (p === '/vod-pl') {
+      try {
+        const text = await fetchVodPlaylist(target, base, secret);
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+          'Content-Length': Buffer.byteLength(text),
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(text);
+      } catch (error) {
+        sendJson(res, (error && error.status) || 502, { ok: false, error: String((error && error.message) || error) });
+      }
+      return;
+    }
+    const r = await httpGetText(target, {
+      headers: vodUpstreamHeaders(target),
+      timeout: 20000,
+      deadline: Date.now() + 20000,
+      followRedirects: true,
+    });
+    if (r.error || r.status < 200 || r.status >= 300) {
+      res.writeHead(r.status >= 400 ? r.status : 502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'upstream error' }));
+      return;
+    }
+    const headers = {
+      'Content-Type': (r.headers && r.headers['content-type']) || (p === '/vod-key' ? 'application/octet-stream' : 'video/mp2t'),
+      'Cache-Control': p === '/vod-key' ? 'public, max-age=3600' : 'public, max-age=300',
+      'Access-Control-Allow-Origin': '*',
+    };
+    if (r.body && r.body.length) headers['Content-Length'] = r.body.length;
+    res.writeHead(200, headers);
+    res.end(r.body);
     return;
   }
 
