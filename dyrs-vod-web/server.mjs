@@ -2955,14 +2955,14 @@ async function handleRequest(req, res) {
         sendJsonCacheable(res, 200, await publicListPayload(data, base, false, {
           t: url.searchParams.get('t'),
           year: parseYear(url.searchParams.get('year')),
-        }), { sMaxAge: 1800 });
+        }), { sMaxAge: 300 });
         return;
       }
       if (p === '/api/vod/search') {
         const wd = (url.searchParams.get('wd') || '').trim();
         if (!wd) { sendJson(res, 400, { ok: false, error: 'wd is required' }); return; }
         const data = await fetchSearch(wd.slice(0, 60), url.searchParams.get('pg'));
-        sendJsonCacheable(res, 200, await publicListPayload(data, base, false, { wd }), { sMaxAge: 1800 });
+        sendJsonCacheable(res, 200, await publicListPayload(data, base, false, { wd }), { sMaxAge: 300 });
         return;
       }
       const ids = (url.searchParams.get('ids') || '').trim();
@@ -2988,12 +2988,12 @@ async function handleRequest(req, res) {
     try {
       if (ac === 'detail' && ID_LIST_RE.test(ids)) {
         const rows = await fetchDetail(ids);
-        sendJsonCacheable(res, 200, await publicDetailPayload(rows, base, true), { sMaxAge: 3600 });
+        sendJsonCacheable(res, 200, await publicDetailPayload(rows, base, true), { sMaxAge: 900 });
         return;
       }
       if (ac === 'detail' && wd) {
         const data = await fetchSearch(wd.slice(0, 60), url.searchParams.get('pg'), true);
-        sendJsonCacheable(res, 200, await publicListPayload(data, base, true, { wd }), { sMaxAge: 1800 });
+        sendJsonCacheable(res, 200, await publicListPayload(data, base, true, { wd }), { sMaxAge: 300 });
         return;
       }
       if (ac === 'detail') {
@@ -3006,7 +3006,7 @@ async function handleRequest(req, res) {
         sendJsonCacheable(res, 200, await publicListPayload(data, base, true, {
           t: url.searchParams.get('t'),
           year: parseYear(url.searchParams.get('year')),
-        }), { sMaxAge: 1800 });
+        }), { sMaxAge: 300 });
         return;
       }
       const data = await fetchList({
@@ -3017,7 +3017,7 @@ async function handleRequest(req, res) {
       sendJsonCacheable(res, 200, await publicListPayload(data, base, false, {
         t: url.searchParams.get('t'),
         year: parseYear(url.searchParams.get('year')),
-      }), { sMaxAge: 1800 });
+      }), { sMaxAge: 300 });
       return;
     } catch (e) {
       sendJson(res, 502, { code: 0, msg: String(e.message || e), list: [], class: CLASSES });
