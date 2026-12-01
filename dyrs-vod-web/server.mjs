@@ -2217,7 +2217,15 @@ async function handleAdmin(req, res, p, url) {
       ? await STORES.catalogStore.flushQueries()
       : 0;
     czCache.clear(); PAGE_MEM.clear();
-    sendJson(res, 200, { ok: true, flushed: count, bypassed });
+    let debug = null;
+    if (bypassed && url.searchParams.get('debug')) {
+      const sample = await fetchCzSearch('动漫', 1, false).catch(() => null);
+      if (sample) {
+        const noPic = (sample.list || []).filter((v) => !String(v.vod_pic || '').length).length;
+        debug = { total: sample.list.length, noPic, partial: sample.partial || false };
+      }
+    }
+    sendJson(res, 200, { ok: true, flushed: count, bypassed, debug });
     return;
   }
 
