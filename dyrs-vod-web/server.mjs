@@ -3056,7 +3056,8 @@ async function handleRequest(req, res) {
   if (p === '/live-mini.m3u') {
     const miniText = await readStaticMiniPlaylist();
     if (miniText && miniText.replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U')) {
-      const edgeAge = REQUIRE_CARD ? 60 : 3600;
+      // 精选清单会随实测刷新，边缘只缓存 1 分钟，避免换源后仍下发旧的错台线路。
+      const edgeAge = 60;
       writeBody(res, 200, {
         'Content-Type': 'application/x-mpegURL; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
