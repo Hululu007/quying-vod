@@ -120,7 +120,7 @@ const PAGE_SIZE = Math.max(10, Math.min(100, Number(ENV.VOD_PAGE_SIZE) || 40));
 // 仅本地调试或明确公开运营时设 REQUIRE_CARD=0 关闭。
 const REQUIRE_CARD = ENV.REQUIRE_CARD !== '0';
 // 卡密设备数限制：一卡最多 N 台活跃设备，闲置超过指定天数自动释放名额。
-const CARD_MAX_DEVICES = Math.max(1, Math.min(20, Number(ENV.CARD_MAX_DEVICES) || 2));
+const CARD_MAX_DEVICES = Math.max(1, Math.min(20, Number(ENV.CARD_MAX_DEVICES) || 5));
 const CARD_DEVICE_IDLE_MS = Math.max(1, Number(ENV.CARD_DEVICE_IDLE_DAYS) || 15) * 24 * 3600 * 1000;
 // 需要授权才能访问的路径（精确匹配）。公开路径：/api/health、/api/site、/api/ads、
 // /api/card/verify、/img、/api/admin/*、/admin 与静态前端。
@@ -2356,17 +2356,18 @@ function extractCardCode(req, url) {
   return '';
 }
 
-// 设备标识：?did= → X-Device-Id 头 → qy_did cookie；都没有时按 IP+UA 生成伪设备，
-// 保证未升级的老客户端也受设备数约束（换 IP/UA 会占新名额，靠活跃释放与后台解绑兜底）。
-function extractDeviceId(req, url) {
+// 客户端原始上报标识：?did= → X-Device-Id 头 → qy_did cookie；无上报返回 ''。
+// 拼播放地址/配置时必须用这个原始值，不能用指纹（否则哈希会被二次哈希）。
+function reportedDeviceId(req, url) {
   const clean = (v) => String(v || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
-  const q = clean(url.searchParams.get('did'));
-  if (q) return q;
-  const h = clean(req.headers['x-device-id']);
-  if (h) return h;
-  const c = clean(parseCookies(req).qy_did);
-  if (c) return c;
+  return clean(url.searchParams.get('did')) || clean(req.headers['x-device-id']) || clean(parseCookies(req).qy_did);
+}
+
+// 设备指纹：有上报标识时 hash(上报标识 + UA)；没有该头时退回 hash(真实IP + UA) 兜底。
+function extractDeviceId(req, url) {
+  const reported = reportedDeviceId(req, url);
   const ua = String(req.headers['user-agent'] || '');
+  if (reported) return 'u' + crypto.createHash('sha1').update(`${reported}|${ua}`).digest('hex').slice(0, 20);
   return 'auto-' + crypto.createHash('sha1').update(`${clientIp(req)}|${ua}`).digest('hex').slice(0, 16);
 }
 
@@ -2433,10 +2434,16 @@ function sameOrigin(req) {
 const AUTH_THROTTLE = new Map();
 
 function clientIp(req) {
-  const fwd = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  if (fwd) return fwd;
-  return String(req.headers['x-real-ip'] || '').trim()
-    || String((req.socket && req.socket.remoteAddress) || 'unknown');
+  // CF → Vercel 链路下 x-forwarded-for 首段是 CF 回源 IP（在 104.28.x.x 等池里轮换），
+  // 不能当客户端 IP。优先 CF 上报的 cf-connecting-ip，其次 x-real-ip；
+  // xff 只在别无选择时取末段兜底，绝不取首段。
+  const cf = String(req.headers['cf-connecting-ip'] || '').trim();
+  if (cf) return cf;
+  const real = String(req.headers['x-real-ip'] || '').trim();
+  if (real) return real;
+  const parts = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (parts.length) return parts[parts.length - 1];
+  return String((req.socket && req.socket.remoteAddress) || 'unknown');
 }
 
 function throttleKey(req, bucket) {
@@ -3408,7 +3415,8 @@ async function handleRequest(req, res) {
       play.searchParams.set('p', seq);
       if (REQUIRE_CARD) {
         play.searchParams.set('code', extractCardCode(req, url));
-        play.searchParams.set('did', extractDeviceId(req, url));
+        const did = reportedDeviceId(req, url);
+        if (did) play.searchParams.set('did', did);
       }
       sendJsonCacheable(res, 200, { code: 1, msg: 'ok', url: play.toString(), name }, { sMaxAge: 300, maxAge: 30 });
       return;
@@ -3530,7 +3538,7 @@ async function handleRequest(req, res) {
         return;
       }
       const rows = await fetchDetail(ids);
-      sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url), extractDeviceId(req, url)), { sMaxAge: 3600 });
+      sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url), reportedDeviceId(req, url)), { sMaxAge: 3600 });
       return;
     } catch (e) {
       console.warn(`[quying] detail 502 ids=${(url.searchParams.get('ids') || '').slice(0, 120)}: ${String((e && e.message) || e)}`);
@@ -3547,12 +3555,12 @@ async function handleRequest(req, res) {
     try {
       if (ac === 'detail' && ID_LIST_RE.test(ids)) {
         const rows = await fetchDetail(ids);
-        sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url), extractDeviceId(req, url)), { sMaxAge: 900 });
+        sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url), reportedDeviceId(req, url)), { sMaxAge: 900 });
         return;
       }
       if (ac === 'detail' && wd) {
         const data = await fetchSearch(wd.slice(0, 60), url.searchParams.get('pg'), true);
-        sendJsonCacheable(res, 200, withCardOnPlay(await publicListPayload(data, base, true, { wd }), extractCardCode(req, url), extractDeviceId(req, url)), { sMaxAge: 300 });
+        sendJsonCacheable(res, 200, withCardOnPlay(await publicListPayload(data, base, true, { wd }), extractCardCode(req, url), reportedDeviceId(req, url)), { sMaxAge: 300 });
         return;
       }
       if (ac === 'detail') {
@@ -3565,7 +3573,7 @@ async function handleRequest(req, res) {
         sendJsonCacheable(res, 200, withCardOnPlay(await publicListPayload(data, base, true, {
           t: url.searchParams.get('t'),
           year: parseYear(url.searchParams.get('year')),
-        }), extractCardCode(req, url), extractDeviceId(req, url)), { sMaxAge: 300 });
+        }), extractCardCode(req, url), reportedDeviceId(req, url)), { sMaxAge: 300 });
         return;
       }
       const data = await fetchList({
