@@ -764,11 +764,17 @@ async function fetchCzList({ pg, t }) {
 
 // 厂长 ac=list 是精简行（缺年份/地区/演员/播放地址），批量补一次详情。
 async function hydrateCz(list) {
-  const ids = list.map((v) => czRawId(v.vod_id)).filter(Boolean).slice(0, PAGE_SIZE).join(',');
-  if (!ids) return;
-  const data = await czJson({ ac: 'detail', ids }, TTL.list).catch(() => null);
-  if (!data || !Array.isArray(data.list)) return;
-  const byId = new Map(data.list.map((v) => [String(v.vod_id), v]));
+  const ids = list.map((v) => czRawId(v.vod_id)).filter(Boolean).slice(0, PAGE_SIZE);
+  if (!ids.length) return;
+  const byId = new Map();
+  // MacCMS 的 ac=detail 对 ids 有数量上限（实测 20），超出部分被静默丢弃，
+  // 会导致整页后半段没有海报/年份等字段；按 20 个一批补全。
+  for (let i = 0; i < ids.length; i += 20) {
+    const data = await czJson({ ac: 'detail', ids: ids.slice(i, i + 20).join(',') }, TTL.list).catch(() => null);
+    if (!data || !Array.isArray(data.list)) continue;
+    for (const v of data.list) byId.set(String(v.vod_id), v);
+  }
+  if (!byId.size) return;
   for (let i = 0; i < list.length; i += 1) {
     const rawId = czRawId(list[i].vod_id);
     const full = byId.get(rawId);
@@ -2726,6 +2732,7 @@ async function handleRequest(req, res) {
       sendJsonCacheable(res, 200, await publicDetailPayload(rows, base, true), { sMaxAge: 3600 });
       return;
     } catch (e) {
+      console.warn(`[quying] detail 502 ids=${(url.searchParams.get('ids') || '').slice(0, 120)}: ${String((e && e.message) || e)}`);
       sendJson(res, 502, { code: 0, msg: String(e.message || e), list: [] });
       return;
     }
