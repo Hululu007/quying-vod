@@ -102,5 +102,6 @@ logs/
 
 # CodeGraph index
 .codegraph
-# GitHub Actions 工作流需在网页端添加（本地 token 无 workflow 权限）
+# GitHub Actions 工作流（live-pick 已确认可正常推送；其余新增工作流如遇权限报错再改网页端添加）
 .github/workflows/
+!.github/workflows/live-pick.yml
