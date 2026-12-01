@@ -2368,7 +2368,15 @@ async function enforceCardAuth(req, res, p, url) {
   // 若此处按 auto 设备绑定，客户端随后用新 did 访问会重复占名额。
   const device = p === '/api/vod/tvbox' ? null
     : { id: extractDeviceId(req, url), ua: String(req.headers['user-agent'] || ''), ip: clientIp(req) };
-  const result = await STORES.adminStore.authorizeCard(extractCardCode(req, url), device, { maxDevices: CARD_MAX_DEVICES, idleMs: CARD_DEVICE_IDLE_MS });
+  let result;
+  try {
+    result = await STORES.adminStore.authorizeCard(extractCardCode(req, url), device, { maxDevices: CARD_MAX_DEVICES, idleMs: CARD_DEVICE_IDLE_MS });
+  } catch (error) {
+    // 存储层异常不能炸掉整个函数：降级为 503，由客户端稍后重试
+    console.warn('[quying] authorizeCard failed:', error && error.message);
+    sendJson(res, 503, { ok: false, error: '授权服务暂时不可用，请稍后重试' });
+    return false;
+  }
   if (!result.valid) {
     sendJson(res, 401, { ok: false, error: result.reason || '需要有效授权卡密', code: 401 });
     return false;

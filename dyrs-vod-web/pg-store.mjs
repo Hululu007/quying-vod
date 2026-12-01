@@ -929,9 +929,12 @@ export class PgAdminStore {
       return { valid: true };
     }
     await this.pool.query('DELETE FROM card_devices WHERE code=$1 AND last_seen < $2', [key, activeSince]);
+    // 显式 CAST：INSERT...SELECT 中同一参数在 SELECT 列表与子查询里会被推断成
+    // text/varchar 两种类型，不报 cast 会触发 PG 42P08 inconsistent_types。
     const info = await this.pool.query(
       `INSERT INTO card_devices (code, device_id, first_seen, last_seen, ua, ip)
-       SELECT $1,$2,$3,$4,$5,$6 WHERE (SELECT count(*) FROM card_devices WHERE code=$1 AND last_seen >= $7) < $8
+       SELECT $1::varchar, $2::varchar, $3::bigint, $4::bigint, $5::varchar, $6::varchar
+       WHERE (SELECT count(*) FROM card_devices WHERE code=$1::varchar AND last_seen >= $7::bigint) < $8::int
        ON CONFLICT (code, device_id) DO NOTHING`,
       [key, id, nowMs, nowMs, ua, ip, activeSince, maxDevices],
     );
