@@ -593,21 +593,14 @@ function vodTargetFromRequest(secret, url) {
   return '';
 }
 
-// 部分媒体 CDN 只接受自家播放站点的 Referer，用同源 Referer 会被判盗链直接 403：
-// 厂长清单里的分片常在 super.ffzy-online*.com，必须带 https://www.ffzy.tv/ 才放行。
-const MEDIA_REFERERS = [
-  [/(^|\.)ffzy-online\d*\.com$/i, 'https://www.ffzy.tv/'],
-];
-function mediaRefererFor(hostname) {
-  const hit = MEDIA_REFERERS.find(([re]) => re.test(String(hostname || '')));
-  return hit ? hit[1] : '';
-}
-
+// 上游请求统一带同源 Referer 与浏览器 UA。
+// 不再按域名特配 Referer：ffzy-online 分片的 403 实为单 IP 高频取流限流，
+// 换 Referer 无效，真正的兜底是 /vod-seg 遇 403/429 回退 302 让播放器直连。
 function vodUpstreamHeaders(target) {
   let referer = '';
   try {
     const u = new URL(target);
-    referer = mediaRefererFor(u.hostname) || `${u.protocol}//${u.host}/`;
+    referer = `${u.protocol}//${u.host}/`;
   } catch { /* 非法 URL 忽略 */ }
   return { 'User-Agent': UA, Accept: '*/*', ...(referer ? { Referer: referer } : {}) };
 }
@@ -2260,10 +2253,9 @@ async function collectBatch({ pages = 3, force = false } = {}) {
   return { processed, skipped, cursor, cycleDone, total };
 }
 
-// 播放器请求头：部分媒体 CDN 会校验播放站 Referer（如 super.ffzy-online*.com 只放行
-// https://www.ffzy.tv/）。TVBox/FongMi 系播放器会把站点 header 同时用于接口与播放请求，
-// 因此把 Referer 配在站点上，播放器直连上游分片时就不会被判盗链。
-const TVBOX_HEADER = { 'User-Agent': UA, Referer: 'https://www.ffzy.tv/' };
+// 播放器请求头：只下发浏览器 UA。此前附带的 ffzy.tv Referer 是误判遗留
+// （分片 403 是单 IP 限流而非防盗链），已移除，不再强制播放器对所有线路带它。
+const TVBOX_HEADER = { 'User-Agent': UA };
 
 function tvboxConfig(base, code) {
   // 授权模式下把卡密注入 api 地址，TVBox 后续 list/detail/play 请求自动透传。
