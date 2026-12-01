@@ -521,6 +521,7 @@ table.docs { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.docs th, table.docs td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
 table.docs th { color: var(--text-dim); font-weight: 600; background: var(--bg-soft); }
 table.docs code { color: #ffd28a; background: var(--bg); padding: 2px 6px; border-radius: 5px; }
+table.docs tr.docs-group td { background: var(--bg-soft); color: var(--text-dim); font-weight: 600; letter-spacing: .04em; }
 
 /* ---- 电视直播 ---- */
 .live-hero { padding-bottom: 30px; }

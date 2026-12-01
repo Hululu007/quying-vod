@@ -135,7 +135,7 @@ run = ["bash", "dyrs-vod-web/run.sh", "-p", "8000"]
 [.github/workflows/collect.yml](../../.github/workflows/collect.yml)：
 
 - 每 10 分钟触发一次；
-- 调用 `GET /api/admin/collect?token=<COLLECT_TOKEN>&pages=2`；
+- 调用 `POST /api/admin/collect`，JSON 体 `{ "token": "<COLLECT_TOKEN>", "pages": 2 }`；密钥只走请求体，不进 URL；
 - 需要仓库 Secrets：`COLLECT_TOKEN`（后台「采集」页生成）、`SITE_URL`（可选，默认生产域名）。
 
 采集游标保存在数据库 `settings.collect_cursor`，每次从上次位置继续，按分类分页推进。

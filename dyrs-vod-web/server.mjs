@@ -205,12 +205,16 @@ const MIME = {
 
 function sendJson(res, status, data) {
   const body = Buffer.from(JSON.stringify(data));
-  writeBody(res, status, {
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
     'Cache-Control': 'no-store',
-  }, body);
+  };
+  // 后台响应不开放跨域，避免把登录态接口暴露给任意页面。
+  if (!res.adminScope) {
+    headers['Access-Control-Allow-Origin'] = '*';
+    headers['Access-Control-Allow-Methods'] = 'GET, OPTIONS';
+  }
+  writeBody(res, status, headers, body);
 }
 
 // 文本类响应按 Accept-Encoding 开 gzip：app.js 77KB 压到约 18KB，
@@ -2083,7 +2087,36 @@ function csvCell(value) {
   return `"${String(value == null ? '' : value).replace(/"/g, '""')}"`;
 }
 
+// 定长比较：先各自 SHA-256（顺带抹平长度差异）再逐字符异或，避免时序泄露。
+function safeEqual(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a)).digest('hex');
+  const hb = crypto.createHash('sha256').update(String(b)).digest('hex');
+  let diff = 0;
+  for (let i = 0; i < ha.length; i += 1) diff |= ha.charCodeAt(i) ^ hb.charCodeAt(i);
+  return diff === 0;
+}
+
+// 仅当请求确实走 HTTPS 时给会话 Cookie 加 Secure；本地 http 调试仍可登录。
+function secureCookie(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (proto) return proto === 'https';
+  return Boolean(req.socket && req.socket.encrypted);
+}
+
+function adminCookie(req, value, maxAge) {
+  return `qy_admin=${value}; Path=/; HttpOnly; SameSite=Lax${secureCookie(req) ? '; Secure' : ''}; Max-Age=${maxAge}`;
+}
+
+// 只回显短的业务校验信息；SQL/驱动细节不外泄到前端。
+function adminErrorText(error) {
+  const raw = String((error && error.message) || '').trim();
+  if (!raw || raw.length > 80) return '';
+  if (/(sql|sqlite|postgres|relation|column|constraint|syntax|duplicate key|undefined|econn|etimedout)/i.test(raw)) return '';
+  return raw;
+}
+
 async function handleAdmin(req, res, p, url) {
+  res.adminScope = true;
   if (!STORES.adminStore) {
     sendJson(res, 503, { ok: false, error: '后台未启用：数据库不可用' });
     return;
@@ -2098,7 +2131,7 @@ async function handleAdmin(req, res, p, url) {
       return;
     }
     const token = await STORES.adminStore.createSession();
-    res.setHeader('Set-Cookie', `qy_admin=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 3600}`);
+    res.setHeader('Set-Cookie', adminCookie(req, token, 7 * 24 * 3600));
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -2108,17 +2141,15 @@ async function handleAdmin(req, res, p, url) {
     return;
   }
 
-  // 采集接口：允许后台会话，或用采集密钥（供 GitHub Actions 定时调用）
-  if (p === '/api/admin/collect' && (method === 'POST' || method === 'GET')) {
+  // 采集接口：允许后台会话，或用采集密钥（供定时任务调用）；只接受 POST，避免密钥进日志/Referer。
+  if (p === '/api/admin/collect' && method === 'POST') {
     let body = {};
-    if (method === 'POST') {
-      try { body = await readJsonBody(req); } catch { body = {}; }
-    }
+    try { body = await readJsonBody(req); } catch { body = {}; }
     if (!await adminToken(req)) {
       const settings = await STORES.adminStore.getSettings();
       const expected = String(settings.collect_token || '');
       const given = String(body.token || url.searchParams.get('token') || '');
-      if (!expected || given !== expected) {
+      if (!expected || !safeEqual(given, expected)) {
         sendJson(res, 401, { ok: false, error: '采集密钥无效' });
         return;
       }
@@ -2144,7 +2175,7 @@ async function handleAdmin(req, res, p, url) {
   try {
     if (p === '/api/admin/logout' && method === 'POST') {
       await STORES.adminStore.destroySession(token);
-      res.setHeader('Set-Cookie', 'qy_admin=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+      res.setHeader('Set-Cookie', adminCookie(req, '', 0));
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -2223,7 +2254,7 @@ async function handleAdmin(req, res, p, url) {
       if (next.length < 6) { sendJson(res, 400, { ok: false, error: '新密码至少 6 位' }); return; }
       await STORES.adminStore.setPassword(next);
       await STORES.adminStore.destroySession(token);
-      res.setHeader('Set-Cookie', 'qy_admin=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+      res.setHeader('Set-Cookie', adminCookie(req, '', 0));
       sendJson(res, 200, { ok: true, relogin: true });
       return;
     }
@@ -2296,7 +2327,8 @@ async function handleAdmin(req, res, p, url) {
 
     sendJson(res, 404, { ok: false, error: '后台接口不存在' });
   } catch (error) {
-    sendJson(res, 400, { ok: false, error: String((error && error.message) || error) });
+    console.error('[admin]', (error && error.message) || error);
+    sendJson(res, 400, { ok: false, error: adminErrorText(error) || '后台操作失败，请稍后重试' });
   }
 }
 

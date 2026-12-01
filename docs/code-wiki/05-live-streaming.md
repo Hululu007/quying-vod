@@ -187,6 +187,7 @@ HTTP 线路不会在这里丢弃：前端会优先选 HTTPS，HTTP 线路通过 
 | `GET /api/live/channels` | group 必须是 `LIVE_GROUP_NAMES` 之一；支持 `wd`、`pg`、`size`（1–100） |
 | `GET /live.m3u` | `buildLiveM3U()`；`s-maxage` 默认 3600，授权模式 60 |
 | `POST /api/live/refresh` | 需后台会话 + 同源，强制重采 |
+| `GET /api/live/warm` | 定时任务预热：`getSnapshot()` 仅在快照过期时重建并落库，返回 `{ ok, total, updatedAt }` |
 | `GET /api/vod/tvbox` | `lives` 指向 `<base>/live.m3u`，授权模式自动带 `?code=` |
 
 ## 6. 直播代理与 SSRF 防护

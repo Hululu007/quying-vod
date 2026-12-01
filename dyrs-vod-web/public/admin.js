@@ -713,7 +713,7 @@
       el('h3', {}, '自动采集'),
       el('p', { class: 'desc' }, [
         '在 GitHub Actions 中每 10 分钟调用 ',
-        el('span', { class: 'code' }, 'GET /api/admin/collect?token=<密钥>&pages=2'),
+        el('span', { class: 'code' }, 'POST /api/admin/collect  { "token": "<密钥>", "pages": 2 }'),
         '，需要在仓库 Secrets 中配置 ',
         el('span', { class: 'code' }, 'SITE_URL'),
         ' 与 ',

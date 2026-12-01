@@ -97,6 +97,22 @@ async function internalGet(env, path) {
   return res.toResponse();
 }
 
+// 内部 POST：采集接口只接受 POST，token 放 JSON 体里，避免出现在 URL/日志。
+async function internalPost(env, path, payload) {
+  globalThis.__CF_ENV__ = env;
+  const app = await getApp();
+  const url = new URL(`https://internal${path}`);
+  const body = Buffer.from(JSON.stringify(payload || {}));
+  const request = new Request(url.toString(), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+  });
+  const req = makeRequest(request, url, body);
+  const res = makeResponse(req);
+  await app.requestHandler(req, res);
+  return res.toResponse();
+}
+
 export default {
   async fetch(request, env, ctx) {
     // runtime.mjs 在模块加载时读取该全局变量判断运行环境。
@@ -135,7 +151,7 @@ export default {
     ctx.waitUntil((async () => {
       if (token) {
         try {
-          const res = await internalGet(env, `/api/admin/collect?token=${encodeURIComponent(token)}&pages=2`);
+          const res = await internalPost(env, '/api/admin/collect', { token, pages: 2 });
           if (!res.ok) console.warn(`[cron] collect HTTP ${res.status}`);
         } catch (error) {
           console.warn('[cron] collect failed:', (error && error.message) || error);

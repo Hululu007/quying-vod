@@ -57,6 +57,7 @@
 | GET | `/api/ads?slot=carousel\|nav` | 公开广告位 | s-maxage 300 |
 | GET | `/api/card/verify?code=` | 只校验卡密，不核销 | s-maxage 60 |
 | POST | `/api/live/refresh` | 强制刷新直播快照（需后台会话 + 同源） | no-store |
+| GET | `/api/live/warm` | 定时预热：快照过期时才重建并落库，返回总频道数 | no-store |
 | GET | `/api/live/groups` | 直播分组与总数 | 无缓存 |
 | GET | `/api/live/channels?group&wd&pg&size` | 直播频道分页 | 无缓存 |
 | GET | `/live.m3u` | 直播 M3U（TVBox 用） | 60s，授权下更短 |
@@ -136,7 +137,7 @@
 | --- | --- | --- |
 | POST | `/api/admin/login` | 密码登录，写 `qy_admin` Cookie |
 | GET | `/api/admin/session` | 查询是否已登录 |
-| POST/GET | `/api/admin/collect` | 批量采集；允许后台会话或 `collect_token` |
+| POST | `/api/admin/collect` | 批量采集；允许后台会话或 `collect_token`（仅 POST，JSON 体 `{ token, pages, force }`） |
 | POST | `/api/admin/logout` | 注销会话 |
 | GET | `/api/admin/overview` | 概览统计（影片、查询、广告、卡密） |
 | GET/PUT | `/api/admin/settings` | 读取/更新站点设置 |

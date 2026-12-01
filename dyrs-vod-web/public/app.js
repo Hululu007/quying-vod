@@ -1538,24 +1538,73 @@
   // ---- docs ----
   function renderDocs() {
     clear(app);
-    app.appendChild(el('section', { class: 'hero' }, [el('h2', {}, 'API 文档'), el('p', {}, '趣影对外提供以下只读接口；除 /live.m3u 外均返回 JSON。')]));
-    const rows = [
-      ['GET', '/api/health', '本站健康检查', '—'],
-      ['GET', '/api/vod/tvbox', 'TVBox 配置 JSON', '—'],
-      ['GET', '/api/vod/list', '影片列表', 'pg（页码）、t（分类，见下方）、year（可选）'],
-      ['GET', '/api/vod/kan', '首页/栏目推荐（匹配本站可播片源）', 'section（home/movie/tv/variety/anime）、limit（1–30，默认 12）'],
-      ['GET', '/api/vod/search', '搜索', 'wd（关键词）'],
-      ['GET', '/api/vod/detail', '影片详情', 'ids（影片 ID）'],
-      ['GET', '/api/vod/channels', '创意频道清单', '—'],
-      ['GET/POST', '/api/vod/channel', '频道片源（候选池快照分页）', 'id（频道 ID）、pg；id=guess 时 POST {seeds, exclude}'],
-      ['GET', '/api/live/groups', '直播分组与采集源状态', '—'],
-      ['GET', '/api/live/channels', '直播频道与多线路', 'group、wd、pg、size（默认 60，最大 100）'],
-      ['GET', '/live.m3u', '合并直播 M3U 清单', '授权模式需 code'],
-      ['GET', '/play.m3u8', '播放地址解析', 'id（影片 ID）、p（集序号，从 0 开始）'],
+    app.appendChild(el('section', { class: 'hero' }, [
+      el('h2', {}, 'API 文档'),
+      el('p', {}, '以下接口基于当前站点域名，公开接口以 GET 为主；除播放、直播清单与图片响应外均返回 JSON。播放地址实时解析、不入库。'),
+    ]));
+
+    const groups = [
+      ['片库', [
+        ['GET', '/api/vod/list', '影片列表，支持分类与年份筛选', 'pg 页码；t 分类（见下方分类表）；year 年份'],
+        ['GET', '/api/vod/search', '关键词搜索', 'wd（≤60 字）；pg 页码'],
+        ['GET', '/api/vod/detail', '影片详情，含剧集与多播放源', 'ids 逗号分隔，最多 20 个'],
+        ['GET', '/api/vod/kan', '首页/栏目推荐，仅返回本站可播片源', 'section=home|movie|tv|variety|anime；limit 1–30（默认 12）'],
+        ['GET', '/api/vod/channels', '创意频道清单', '—'],
+        ['GET/POST', '/api/vod/channel', '频道片源分页；猜你喜欢', 'id、pg；id=guess 时 POST JSON { seeds≤5, exclude≤20 }'],
+      ]],
+      ['播放', [
+        ['GET', '/play.m3u8', '解析并 302 到媒体地址；浏览器播放失败跳回首页提示', 'id；p 集序号（从 0 开始）；r=1 跳过缓存强制重解析'],
+        ['GET', '/resolve', '同 /play.m3u8，返回 JSON { code, msg, url, name }', 'id、p、r'],
+        ['GET', '/img', '海报代理，仅允许白名单 CDN 域名', 'url'],
+      ]],
+      ['电视直播', [
+        ['GET', '/api/live/groups', '直播分组、频道总数与采集源状态', '—'],
+        ['GET', '/api/live/channels', '直播频道与多线路分页', 'group、wd、pg、size（1–100，默认 60）'],
+        ['GET', '/live.m3u', '合并后的直播清单（TVBox 用）', 'code（开启卡密授权时必填）'],
+        ['GET', '/live-proxy.m3u8', '代理 HTTP 直播清单并改写分片地址（HTTPS 页面兜底）', 'url'],
+        ['GET', '/live-seg', '代理直播分片', 'url'],
+        ['GET', '/api/live/warm', '定时任务预热直播快照，返回 { ok, total, updatedAt }', '—'],
+        ['POST', '/api/live/refresh', '强制重新采集直播（需后台会话 + 同源）', '—'],
+      ]],
+      ['站点与授权', [
+        ['GET', '/api/health', '健康检查：存储后端、数据库探测与缓存 TTL', '—'],
+        ['GET', '/api/site', '站点配置：名称、公告、页脚、广告与卡密开关', '—'],
+        ['GET', '/api/ads', '公开广告位', 'slot=carousel（默认）或 nav'],
+        ['GET', '/api/card/verify', '校验卡密（只查不核销）', 'code'],
+      ]],
+      ['TVBox / MacCMS 兼容', [
+        ['GET', '/api/vod/tvbox', 'TVBox 配置 JSON（正确端点是这里，不是 /tvbox.json）', 'code（开启卡密授权时必填）'],
+        ['GET', '/api.php/provide/vod', 'MacCMS 兼容入口，别名 /vod', 'ac=list|detail；t、pg、wd、ids、year'],
+      ]],
+      ['后台（需登录）', [
+        ['POST', '/api/admin/login', '密码登录，写入 7 天 HttpOnly 会话', 'password'],
+        ['GET', '/api/admin/session', '查询登录状态', '—'],
+        ['POST', '/api/admin/logout', '退出登录', '—'],
+        ['GET', '/api/admin/overview', '概览统计', '—'],
+        ['GET/PUT', '/api/admin/settings', '读取/更新站点设置', 'JSON 设置字段'],
+        ['GET', '/api/admin/categories', '分类树', '—'],
+        ['GET/POST', '/api/admin/videos', '手动影片列表/新增', '—'],
+        ['DELETE', '/api/admin/videos/:id', '删除手动影片', '—'],
+        ['POST', '/api/admin/collect', '批量采集；可用采集密钥免登录调用', 'JSON 体：pages、force、token'],
+        ['GET', '/api/admin/collect/status', '采集游标与累计数量', '—'],
+        ['POST', '/api/admin/collect/token', '重新生成采集密钥', '—'],
+        ['POST', '/api/admin/password', '修改管理员密码（改完需重新登录）', '—'],
+        ['GET/POST', '/api/admin/ads', '广告列表/新增', '—'],
+        ['PUT/DELETE', '/api/admin/ads/:id', '更新/删除广告', '—'],
+        ['GET', '/api/admin/cards', '卡密分页查询', 'status、q、page、pageSize'],
+        ['POST', '/api/admin/cards/generate', '批量生成卡密', '{ count≤500, days, prefix, note }'],
+        ['GET', '/api/admin/cards/export', '导出卡密 CSV（带 BOM）', '—'],
+        ['PATCH/DELETE', '/api/admin/cards/:id', '修改卡密状态/删除', '{ status }'],
+      ]],
     ];
+    const bodyRows = [];
+    groups.forEach(([title, rows]) => {
+      bodyRows.push(el('tr', { class: 'docs-group' }, [el('td', { colspan: '4' }, title)]));
+      rows.forEach((r) => bodyRows.push(el('tr', {}, r.map((c, i) => el('td', {}, i === 1 ? el('code', {}, c) : c)))));
+    });
     const table = el('table', { class: 'docs' }, [
       el('thead', {}, [el('tr', {}, ['方法', '路径', '说明', '参数'].map((h) => el('th', {}, h)))]),
-      el('tbody', {}, rows.map((r) => el('tr', {}, r.map((c, i) => el('td', {}, i === 1 ? el('code', {}, c) : c))))),
+      el('tbody', {}, bodyRows),
     ]);
     const panel1 = el('div', { class: 'panel' }, [el('h3', {}, '接口列表'), table]);
     app.appendChild(panel1);
@@ -1573,17 +1622,33 @@
     app.appendChild(el('div', { class: 'panel' }, [el('h3', {}, '分类参数 t'), catTable]));
 
     app.appendChild(el('div', { class: 'panel' }, [
-      el('h3', {}, '说明'),
+      el('h3', {}, '调用约定'),
+      el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
+        '授权：开启 REQUIRE_CARD 后，片库、播放、直播分组/频道/清单、TVBox 与 MacCMS 接口需携带卡密；读取顺序为 ?code= → X-Auth-Code 请求头 → qy_card Cookie，首次访问自动核销并开始计算有效期。'),
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
         '数据来自公开影视元数据接口，本站不存储影片文件。播放地址为短时有效的 m3u8，访问 /play.m3u8 时实时解析。'),
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
+        '返回：列表与详情使用 MacCMS 字段（code、page、pagecount、total、list）；详情里的播放地址统一改写为本站 /play.m3u8?id=&p=，TVBox 与客户端无需关心上游域名。'),
+      el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
         '榜单参数：t=new 最新（豆瓣新片榜）、t=hot 最热（豆瓣实时热门电影与剧集）、t=score 高分推荐（豆瓣电影 Top250），标题再按片名精确匹配本站可播片源，均可与 year 组合使用；它们也出现在 TVBox 的分类（class）中。'),
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
-        '播放源：详情 vod_play_from 中「趣影一线」为暴风源，「趣影二线」为 4K 源；4K 源可用时会自动按片名+年份匹配合并，vod_play_url 以 $$$ 与之一一对应。'),
+        '播放源：详情 vod_play_from 中「趣影一线」为暴风源，「趣影二线」为厂长源；暴风条目会按片名+年份对位厂长可播地址，vod_play_url 以 $$$ 与之一一对应。'),
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
         '创意频道：/api/vod/channels 返回频道清单（高分榜、口碑榜、猜你喜欢、影视系列、明星频道、国漫）。频道片源优先从本站数据库筛选，不足时自动采集并入库；高分榜/口碑榜评分来自采集站点，非豆瓣官方数据。id=guess 需 POST JSON：seeds（最近浏览的影片 ID，≤5 个）、exclude（需排除的 ID，≤20 个），无有效种子时回退口碑榜；该接口响应为 no-store，浏览记录不上共享缓存。'),
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
-        '推荐片单：/api/vod/kan 采集公开首页与各栏目（section=home/movie/tv/variety/anime）的推荐标题，再用片名精确匹配本站已有 4K / 暴风片源，返回的 vod_id 均为本站可播放 ID；推荐来源仅作标题参考，不直接播放。全部匹配失败时回退为对应分类列表（source=fallback）。'),
+        '推荐片单：/api/vod/kan 采集公开首页与各栏目（section=home/movie/tv/variety/anime）的推荐标题，再用片名精确匹配本站已有的厂长 / 暴风片源，返回的 vod_id 均为本站可播放 ID；推荐来源仅作标题参考，不直接播放。全部匹配失败时回退为对应分类列表（source=fallback）。'),
+    ]));
+
+    app.appendChild(el('div', { class: 'panel' }, [
+      el('h3', {}, '调用示例'),
+      el('pre', { style: 'margin:0;font-size:12.5px;line-height:1.9;color:var(--text-dim);white-space:pre-wrap;word-break:break-all' }, [
+        'curl "<站点>/api/vod/list?t=1&pg=1"',
+        'curl "<站点>/api/vod/search?wd=庆余年"',
+        'curl "<站点>/api/vod/detail?ids=<影片ID>"',
+        'curl "<站点>/play.m3u8?id=<影片ID>&p=0"',
+        'curl "<站点>/api/live/channels?group=卫视&size=20"',
+        'curl "<站点>/api/vod/tvbox?code=<卡密>"',
+      ].join('\n')),
     ]));
   }
 
