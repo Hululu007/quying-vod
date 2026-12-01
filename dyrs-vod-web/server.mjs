@@ -3060,6 +3060,24 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // 临时诊断：回显 IP 相关请求头与设备指纹计算结果（定位 CF→Vercel 真实客户端 IP）
+  if (p === '/api/debug-ip') {
+    sendJson(res, 200, {
+      ok: true,
+      headers: {
+        'cf-connecting-ip': req.headers['cf-connecting-ip'] || null,
+        'x-real-ip': req.headers['x-real-ip'] || null,
+        'x-forwarded-for': req.headers['x-forwarded-for'] || null,
+        'x-vercel-ip': req.headers['x-vercel-ip'] || null,
+        'x-vercel-forwarded-for': req.headers['x-vercel-forwarded-for'] || null,
+        'cf-ray': req.headers['cf-ray'] || null,
+      },
+      clientIp: clientIp(req),
+      deviceId: extractDeviceId(req, url),
+    });
+    return;
+  }
+
   if (p === '/api/health') {
     sendJsonCacheable(res, 200, {
       ok: true,
