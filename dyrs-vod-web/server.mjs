@@ -955,19 +955,22 @@ async function fetchDetailLive(ids) {
   const czIds = [...new Set(idList.filter((id) => isCzId(id)))];
   if (bfzyIds.length + czIds.length !== idList.length) throw new Error('invalid vod id');
   const byId = new Map();
-  const tasks = [];
-  if (bfzyIds.length) {
-    tasks.push(fetchBfzyDetail(bfzyIds.join(',')).then((rows) => {
-      for (const row of rows) byId.set(String(row.vod_id), row);
-    }));
-  }
-  if (czIds.length) {
-    tasks.push(fetchCzDetail(czIds.join(',')).then((rows) => {
-      for (const row of rows) byId.set(String(row.vod_id), row);
-    }));
-  }
-  await Promise.all(tasks);
-  return idList.map((id) => byId.get(id)).filter(Boolean);
+  const jobs = [];
+  if (bfzyIds.length) jobs.push({ name: 'bfzy', run: () => fetchBfzyDetail(bfzyIds.join(',')) });
+  if (czIds.length) jobs.push({ name: 'cz', run: () => fetchCzDetail(czIds.join(',')) });
+  // 混合 ID 批量取详情时，单个源失败不应拖垮整批：保留成功源的结果，标记 partial。
+  const settled = await Promise.allSettled(jobs.map((job) => job.run()));
+  const failed = [];
+  settled.forEach((result, i) => {
+    if (result.status === 'fulfilled') {
+      for (const row of result.value) byId.set(String(row.vod_id), row);
+    } else {
+      failed.push(`${jobs[i].name}:${String((result.reason && result.reason.message) || result.reason)}`);
+    }
+  });
+  if (failed.length === settled.length) throw new Error(failed.join('; '));
+  if (failed.length) console.warn(`[quying] detail 部分失败 ${failed.join('; ')}`);
+  return { list: idList.map((id) => byId.get(id)).filter(Boolean), partial: failed.length > 0 };
 }
 
 async function fetchBfzySearch(wd, pg, withPlay) {
@@ -1022,6 +1025,10 @@ async function drainCatalogRefresh() {
     const task = catalogRefreshQueue.shift();
     try {
       const value = await task.loader();
+      if (value && value.partial) {
+        catalogRefreshRetryAt.set(task.key, Date.now() + UPSTREAM_COOLDOWN_MS);
+        continue;
+      }
       catalogRefreshRetryAt.delete(task.key);
       if (!(await saveCatalogQuery(task.key, value, task.ttl))) {
         catalogRefreshRetryAt.set(task.key, Date.now() + UPSTREAM_COOLDOWN_MS);
@@ -1077,6 +1084,8 @@ async function catalogQuery(key, ttl, loader, localLoader) {
     if (ENV.VERCEL || isWorkers) {
       try {
         const value = await loader();
+        // 部分成功：优先继续用旧缓存，避免缺失源的数据覆盖完整结果。
+        if (value && value.partial) return cached.value;
         await saveCatalogQuery(key, value, ttl);
         return value;
       } catch {
@@ -1095,6 +1104,7 @@ async function catalogQuery(key, ttl, loader, localLoader) {
     }
   }
   const value = await loader();
+  if (value && value.partial) return value;
   await saveCatalogQuery(key, value, ttl);
   pageMemSet(key, value, ttl);
   return value;
@@ -1366,8 +1376,8 @@ async function fetchDetail(ids) {
   if (upstreamIds.length) {
     const key = `detail:${upstreamIds.join(',')}`;
     const data = await catalogQuery(key, TTL.detail, async () => {
-      const list = await fetchDetailLive(upstreamIds.join(','));
-      return { page: 1, pagecount: 1, total: list.length, list };
+      const result = await fetchDetailLive(upstreamIds.join(','));
+      return { page: 1, pagecount: 1, total: result.list.length, list: result.list, partial: result.partial };
     });
     rows.push(...data.list);
   }
