@@ -2248,6 +2248,11 @@ async function collectBatch({ pages = 3, force = false } = {}) {
   return { processed, skipped, cursor, cycleDone, total };
 }
 
+// 播放器请求头：部分媒体 CDN 会校验播放站 Referer（如 super.ffzy-online*.com 只放行
+// https://www.ffzy.tv/）。TVBox/FongMi 系播放器会把站点 header 同时用于接口与播放请求，
+// 因此把 Referer 配在站点上，播放器直连上游分片时就不会被判盗链。
+const TVBOX_HEADER = { 'User-Agent': UA, Referer: 'https://www.ffzy.tv/' };
+
 function tvboxConfig(base, code) {
   // 授权模式下把卡密注入 api 地址，TVBox 后续 list/detail/play 请求自动透传。
   const api = code
@@ -2263,6 +2268,7 @@ function tvboxConfig(base, code) {
       searchable: 1,
       quickSearch: 1,
       filterable: 1,
+      header: TVBOX_HEADER,
     }],
     lives: [{
       name: '趣影直播',
