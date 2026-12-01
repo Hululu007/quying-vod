@@ -89,6 +89,15 @@ export class CatalogStore {
         updated_at INTEGER NOT NULL,
         payload_json TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS live_custom_sources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        url TEXT NOT NULL,
+        always INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        entry_count INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
     `);
     this.getVodStatement = this.db.prepare('SELECT * FROM vods WHERE vod_id = ?');
     this.getQueryStatement = this.db.prepare('SELECT * FROM queries WHERE query_key = ?');
@@ -303,6 +312,47 @@ export class CatalogStore {
   flushQueries() {
     const info = this.db.prepare('DELETE FROM queries').run();
     return Number((info && info.changes) || 0);
+  }
+
+  // ---- 后台自定义直播源 ----
+  listCustomLiveSources() {
+    return this.db.prepare('SELECT * FROM live_custom_sources ORDER BY id ASC').all();
+  }
+
+  addCustomLiveSource({ name, url, always = 0, entry_count = 0 }) {
+    const now = Date.now();
+    const cleanName = String(name || '').trim();
+    const cleanUrl = String(url || '').trim();
+    const existing = this.db.prepare('SELECT id FROM live_custom_sources WHERE name = ?').get(cleanName);
+    if (existing) {
+      this.db.prepare(`UPDATE live_custom_sources SET url=?, always=?, entry_count=?, updated_at=? WHERE id=?`)
+        .run(cleanUrl, always ? 1 : 0, entry_count, now, existing.id);
+      return this.db.prepare('SELECT * FROM live_custom_sources WHERE id = ?').get(existing.id);
+    }
+    const info = this.db.prepare(
+      `INSERT INTO live_custom_sources (name, url, always, enabled, entry_count, updated_at) VALUES (?,?,?,1,?,?)`
+    ).run(cleanName, cleanUrl, always ? 1 : 0, entry_count, now);
+    return this.db.prepare('SELECT * FROM live_custom_sources WHERE id = ?').get(Number(info.lastInsertRowid));
+  }
+
+  updateCustomLiveSource(id, patch) {
+    const row = this.db.prepare('SELECT * FROM live_custom_sources WHERE id = ?').get(Number(id));
+    if (!row) return null;
+    const merged = { ...row, ...patch, id: row.id, updated_at: Date.now() };
+    this.db.prepare(`UPDATE live_custom_sources SET name=?, url=?, always=?, enabled=?, entry_count=?, updated_at=? WHERE id=?`)
+      .run(merged.name, merged.url, merged.always, merged.enabled, merged.entry_count, merged.updated_at, merged.id);
+    return this.db.prepare('SELECT * FROM live_custom_sources WHERE id = ?').get(merged.id);
+  }
+
+  deleteCustomLiveSource(id) {
+    const info = this.db.prepare('DELETE FROM live_custom_sources WHERE id = ?').run(Number(id));
+    return Number((info && info.changes) || 0);
+  }
+
+  getEnabledCustomLiveSources() {
+    return this.db.prepare(
+      'SELECT name, url, always FROM live_custom_sources WHERE enabled = 1 ORDER BY id ASC'
+    ).all().map((r) => ({ name: r.name, url: r.url, always: Boolean(r.always) }));
   }
 
   close() {

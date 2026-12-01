@@ -7,6 +7,7 @@ import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_LIVE_SOURCES, LIVE_EPG_URL, LIVE_GROUP_NAMES, LiveCollector, buildLiveM3U, queryLiveChannels, readLocalLiveSources } from './live.mjs';
+import { probeWithRetry, parseLivePlaylist } from './tools/refresh-live-sources.mjs';
 import { isWorkers, ENV, httpGetText as runtimeGetText, readAssetText } from './runtime.mjs';
 
 // Workers 打包后 import.meta.url 可能为空，这里给出可用的兜底目录。
@@ -565,6 +566,12 @@ const liveCollector = new LiveCollector({
   ttl: LIVE_CACHE_TTL_MS,
   disableLocal: ENV.LIVE_DISABLE_LOCAL === '1',
   loadLocalSources: loadLocalLiveSources,
+  // 后台自定义直播源（DB live_custom_sources）：LiveCollector.collect() 会在本地常驻源之后、远端源之前读取它们
+  loadCustomSources: async () => {
+    const store = getStore().catalogStore;
+    if (!store || typeof store.getEnabledCustomLiveSources !== 'function') return [];
+    try { return await store.getEnabledCustomLiveSources(); } catch { return []; }
+  },
   // 快照落库：冷启动先读库（含过期快照，由 TTL 判断是否需重采），采集成功后写回。
   loadPersisted: async () => {
     if (!STORES.catalogStore || typeof STORES.catalogStore.loadLiveSnapshot !== 'function') return null;
@@ -2379,6 +2386,162 @@ async function handleAdmin(req, res, p, url) {
     }
     if (cardMatch && method === 'DELETE') {
       sendJson(res, 200, { ok: true, deleted: await STORES.adminStore.deleteCard(cardMatch[1]) });
+      return;
+    }
+
+    // ---- 直播源管理 ----
+    const store = STORES.catalogStore;
+    const dbAvailable = store && typeof store.listCustomLiveSources === 'function';
+
+    // GET /api/admin/live/status — 快照状态 + 后台源列表（不入库时也能返回快照）
+    if (p === '/api/admin/live/status' && method === 'GET') {
+      let snapshot = null;
+      try { snapshot = await liveCollector.getSnapshot({ force: false }); } catch {}
+      const list = dbAvailable ? (await store.listCustomLiveSources()) : [];
+      const out = { ok: true, snapshot, list };
+      if (!dbAvailable) out.warning = '后台未启用：数据库不可用（DISABLE_DB=1 或 SQLite/pg 初始化失败）';
+      sendJson(res, 200, out);
+      return;
+    }
+
+    // GET /api/admin/live/sources — 列后台自定义源
+    if (p === '/api/admin/live/sources' && method === 'GET') {
+      if (!dbAvailable) { sendJson(res, 503, { ok: false, error: '后台未启用：数据库不可用' }); return; }
+      sendJson(res, 200, { ok: true, list: await store.listCustomLiveSources() });
+      return;
+    }
+
+    // POST /api/admin/live/sources — 导入（name+url 或 text），自动探测
+    if (p === '/api/admin/live/sources' && method === 'POST') {
+      if (!dbAvailable) { sendJson(res, 503, { ok: false, error: '后台未启用：数据库不可用' }); return; }
+      const body = await readJsonBody(req);
+      const name = String(body.name || '').trim();
+      const url = String(body.url || '').trim();
+      const text = String(body.text || '').trim();
+      const always = body.always ? 1 : 0;
+      if (!name) { sendJson(res, 400, { ok: false, error: '名称必填' }); return; }
+      if (!url && !text) { sendJson(res, 400, { ok: false, error: 'URL 或 M3U 文本二选一' }); return; }
+
+      let playlistText = text;
+      if (!playlistText) {
+        try {
+          playlistText = await httpGetText(url, {
+            headers: { 'User-Agent': UA, Accept: 'application/x-mpegURL,*/*', 'Accept-Encoding': 'identity' },
+            timeout: 8000, deadline: Date.now() + 8000, followRedirects: true,
+          });
+          if (!playlistText || !playlistText.includes('#EXTM3U')) throw new Error('上游未返回有效 M3U');
+        } catch (error) {
+          sendJson(res, 502, { ok: false, error: `拉取清单失败：${(error && error.message) || error}` });
+          return;
+        }
+      }
+
+      const parsed = parseLivePlaylist(playlistText);
+      const totalEntries = parsed.entries.length;
+
+      // 并发探测每条线路（最多 3 秒，1 次重试），死链剔除
+      const probeResults = [];
+      const probeLimit = Math.min(parsed.entries.length, 200); // 最多探测 200 条防滥用
+      const probeConcurrency = 6;
+      const alive = [];
+      const dead = [];
+      const queue = parsed.entries.slice(0, probeLimit);
+      let idx = 0;
+      const workers = [];
+      for (let w = 0; w < probeConcurrency; w++) {
+        workers.push((async () => {
+          while (idx < queue.length) {
+            const i = idx++;
+            const entry = queue[i];
+            const ok = await probeWithRetry(entry.url, { timeout: 4000, retries: 1 });
+            probeResults.push({ name: entry.inf.name, url: entry.url, ok });
+            if (ok) alive.push({ name: entry.inf.name, url: entry.url });
+            else dead.push({ name: entry.inf.name, url: entry.url });
+          }
+        })());
+      }
+      await Promise.all(workers);
+
+      // 存库（entry_count = 活条数）
+      const saved = await store.addCustomLiveSource({
+        name, url: url || `inline:${name}`, always, entry_count: alive.length,
+      });
+
+      // 强制刷新快照（让新源生效）
+      try { await liveCollector.getSnapshot({ force: true }); } catch {}
+
+      sendJson(res, 200, {
+        ok: true, saved, totalEntries, aliveCount: alive.length, deadCount: dead.length,
+        alive: alive.slice(0, 20), dead: dead.slice(0, 10),
+      });
+      return;
+    }
+
+    // POST /api/admin/live/sources/:id — 更新/删除
+    const liveSrcMatch = p.match(/^\/api\/admin\/live\/sources\/(\d+)$/);
+    if (liveSrcMatch && method === 'POST') {
+      if (!dbAvailable) { sendJson(res, 503, { ok: false, error: '后台未启用：数据库不可用' }); return; }
+      const id = Number(liveSrcMatch[1]);
+      const body = await readJsonBody(req);
+      if (body.delete) {
+        const n = await store.deleteCustomLiveSource(id);
+        try { await liveCollector.getSnapshot({ force: true }); } catch {}
+        sendJson(res, 200, { ok: true, deleted: n });
+        return;
+      }
+      const patch = {};
+      if (typeof body.enabled !== 'undefined') patch.enabled = body.enabled ? 1 : 0;
+      if (typeof body.always !== 'undefined') patch.always = body.always ? 1 : 0;
+      if (body.url) patch.url = String(body.url).trim();
+      if (body.name) patch.name = String(body.name).trim();
+      const updated = await store.updateCustomLiveSource(id, patch);
+      try { await liveCollector.getSnapshot({ force: true }); } catch {}
+      sendJson(res, updated ? 200 : 404, { ok: Boolean(updated), updated });
+      return;
+    }
+
+    // POST /api/admin/live/pick — 触发 B 层：GitHub Actions workflow_dispatch 或本地直接跑
+    if (p === '/api/admin/live/pick' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const group = body.group || 'all';
+      if (body.run_now) {
+        // 本地直接跑（仅 Node 环境可用；Worker 上会报 ESM import 失败）
+        try {
+          const { spawn } = await import('node:child_process');
+          const proc = spawn(process.execPath, ['tools/pick-live-sources.mjs'], {
+            cwd: __dirname, stdio: ['ignore', 'pipe', 'pipe'],
+            env: { ...process.env, GROUPS: group, CONCURRENCY: '16' },
+          });
+          const out = [];
+          proc.stdout.on('data', (d) => out.push(String(d)));
+          proc.stderr.on('data', (d) => out.push(String(d)));
+          await new Promise((resolve) => proc.on('close', resolve));
+          sendJson(res, 200, { ok: proc.exitCode === 0, exitCode: proc.exitCode, output: out.join('').slice(0, 4000) });
+        } catch (error) {
+          sendJson(res, 500, { ok: false, error: String((error && error.message) || error) });
+        }
+        return;
+      }
+      // GitHub Actions 路线
+      const token = process.env.GITHUB_TOKEN || process.env.GITHUB_PAT;
+      const repo = process.env.GITHUB_REPO || 'quying-vod';
+      if (!token) { sendJson(res, 400, { ok: false, error: '未配置 GITHUB_TOKEN 环境变量' }); return; }
+      try {
+        const repoResp = await fetch(`https://api.github.com/repos/${repo}`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
+        });
+        if (!repoResp.ok) throw new Error(`GitHub API 异常：${repoResp.status}`);
+        const repoJson = await repoResp.json();
+        const owner = repoJson.owner?.login || repo.split('/')[0];
+        const dispatch = await fetch(`https://api.github.com/repos/${owner}/${repoJson.name}/actions/workflows/live-pick.yml/dispatches`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ref: 'main', inputs: { group } }),
+        });
+        sendJson(res, dispatch.ok ? 200 : 502, { ok: dispatch.ok, status: dispatch.status });
+      } catch (error) {
+        sendJson(res, 500, { ok: false, error: String((error && error.message) || error) });
+      }
       return;
     }
 

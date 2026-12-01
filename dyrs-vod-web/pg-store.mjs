@@ -188,6 +188,16 @@ const SCHEMA = [
      updated_at BIGINT NOT NULL,
      payload_json TEXT NOT NULL
    )`,
+  // 后台自定义直播源：用户通过后台导入的 M3U 清单 URL，采集时会读取。
+  `CREATE TABLE IF NOT EXISTS live_custom_sources (
+     id SERIAL PRIMARY KEY,
+     name TEXT NOT NULL UNIQUE,
+     url TEXT NOT NULL,
+     always SMALLINT NOT NULL DEFAULT 0,
+     enabled SMALLINT NOT NULL DEFAULT 1,
+     entry_count INTEGER NOT NULL DEFAULT 0,
+     updated_at BIGINT NOT NULL
+   )`,
 ];
 
 function connectionUrl(env = process.env) {
@@ -526,6 +536,47 @@ export class PgCatalogStore {
   async flushQueries() {
     const result = await this.pool.query('DELETE FROM queries');
     return Number((result && result.rowCount) || 0);
+  }
+
+  // ---- 后台自定义直播源 ----
+  async listCustomLiveSources() {
+    const { rows } = await this.pool.query('SELECT * FROM live_custom_sources ORDER BY id ASC');
+    return rows;
+  }
+
+  async addCustomLiveSource({ name, url, always = 0, entry_count = 0 }) {
+    const now = Date.now();
+    const { rows } = await this.pool.query(
+      `INSERT INTO live_custom_sources (name, url, always, enabled, entry_count, updated_at)
+       VALUES ($1, $2, $3, 1, $4, $5)
+       ON CONFLICT (name) DO UPDATE SET url = EXCLUDED.url, always = EXCLUDED.always,
+         entry_count = EXCLUDED.entry_count, updated_at = EXCLUDED.updated_at
+       RETURNING *`,
+      [String(name || '').trim(), String(url || '').trim(), always ? 1 : 0, entry_count, now]
+    );
+    return rows[0] || null;
+  }
+
+  async updateCustomLiveSource(id, patch) {
+    const row = (await this.pool.query('SELECT * FROM live_custom_sources WHERE id = $1', [Number(id)])).rows[0];
+    if (!row) return null;
+    const merged = { ...row, ...patch, id: row.id, updated_at: Date.now() };
+    const { rows } = await this.pool.query(
+      `UPDATE live_custom_sources SET name=$1, url=$2, always=$3, enabled=$4, entry_count=$5, updated_at=$6
+       WHERE id=$7 RETURNING *`,
+      [merged.name, merged.url, merged.always, merged.enabled, merged.entry_count, merged.updated_at, merged.id]
+    );
+    return rows[0] || null;
+  }
+
+  async deleteCustomLiveSource(id) {
+    const result = await this.pool.query('DELETE FROM live_custom_sources WHERE id = $1', [Number(id)]);
+    return Number((result && result.rowCount) || 0);
+  }
+
+  async getEnabledCustomLiveSources() {
+    const { rows } = await this.pool.query('SELECT name, url, always FROM live_custom_sources WHERE enabled = 1 ORDER BY id ASC');
+    return rows.map((r) => ({ name: r.name, url: r.url, always: Boolean(r.always) }));
   }
 
   async close() {

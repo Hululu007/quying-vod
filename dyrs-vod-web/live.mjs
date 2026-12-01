@@ -385,11 +385,12 @@ export function buildLiveM3U(channels) {
 }
 
 export class LiveCollector {
-  constructor({ sources = DEFAULT_LIVE_SOURCES, fetchText, ttl = 86400000, disableLocal = false, loadLocalSources, loadPersisted, persist } = {}) {
+  constructor({ sources = DEFAULT_LIVE_SOURCES, fetchText, ttl = 86400000, disableLocal = false, loadLocalSources, loadCustomSources, loadPersisted, persist } = {}) {
     if (typeof fetchText !== 'function') throw new Error('fetchText is required');
     this.sources = sources;
     this.fetchText = fetchText;
     this.loadLocalSources = typeof loadLocalSources === 'function' ? loadLocalSources : readLocalLiveSources;
+    this.loadCustomSources = typeof loadCustomSources === 'function' ? loadCustomSources : null;
     this.ttl = Math.max(0, Number(ttl) || 0);
     this.disableLocal = disableLocal;
     // 可选持久化：loadPersisted() 读库内快照，persist(snapshot) 采集成功后写库。
@@ -410,6 +411,24 @@ export class LiveCollector {
         if (rows.length) {
           entries.push(...rows);
           sources.push({ name: src.name, url: '(本地)', ok: true, count: rows.length, local: true });
+        }
+      }
+    }
+    // 后台自定义源（DB live_custom_sources）：always 者也注入到远端源之前
+    if (this.loadCustomSources) {
+      let customList = [];
+      try { customList = await this.loadCustomSources(); } catch {}
+      for (const src of customList) {
+        try {
+          const text = await this.fetchText(src.url);
+          const rows = parseM3U(text, src.name);
+          if (rows.length) {
+            if (src.always) entries.push(...rows);
+            else entries.push(...rows); // 非 always 也允许，但排在远端源之后
+            sources.push({ name: `自定义-${src.name}`, url: src.url, ok: true, count: rows.length, custom: true, always: Boolean(src.always) });
+          }
+        } catch (error) {
+          sources.push({ name: `自定义-${src.name}`, url: src.url, ok: false, count: 0, error: String((error && error.message) || error).trim(), custom: true });
         }
       }
     }

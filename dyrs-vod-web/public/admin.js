@@ -47,6 +47,10 @@
     toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2600);
   }
 
+  function escapeHtml(str) {
+    return String(str || '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
   async function api(path, options = {}) {
     const init = { credentials: 'same-origin', method: options.method || 'GET', headers: {} };
     if (options.body !== undefined) {
@@ -165,6 +169,7 @@
       else if (name === 'cards') await renderCards();
       else if (name === 'videos') await renderVideos();
       else if (name === 'collect') await renderCollect();
+      else if (name === 'live') await renderLive();
       else if (name === 'settings') await renderSettings();
     } catch (error) {
       if (error.status === 401) { showLogin(); return; }
@@ -722,6 +727,173 @@
       ]),
       el('p', { class: 'desc' }, '每次只采一小批，游标在服务端自动推进，永不停歇。'),
     ]));
+  }
+
+  // ---- 直播源管理 ----
+  async function renderLive() {
+    setHead('直播源管理', '添加自定义 M3U 清单，或触发全网精选源探测');
+    const status = await api('/api/admin/live/status');
+
+    // A 层：导入源
+    const importForm = el('form', { class: 'panel-card', id: 'liveImportForm' }, [
+      el('h3', {}, '添加自定义直播源'),
+      el('p', { class: 'desc' }, '填 M3U 清单 URL 或直接粘贴 #EXTM3U 文本，提交后会自动探测每条线路可达性并入库。always=1 排在本地精选源之后、远端源之前。'),
+      el('div', { class: 'row' }, [
+        el('div', { class: 'field' }, [el('label', {}, '名称'), el('input', { id: 'liveSrcName', placeholder: '例如：我家的广电 IPTV' })]),
+        el('div', { class: 'field' }, [el('label', {}, '清单 URL（与文本二选一）'), el('input', { id: 'liveSrcUrl', placeholder: 'https://xxx.com/live.m3u' })]),
+      ]),
+      el('div', { class: 'field' }, [el('label', {}, '或直接粘贴 M3U 文本'), el('textarea', { id: 'liveSrcText', rows: '6', placeholder: '#EXTM3U\n#EXTINF:-1,湖南卫视\nhttps://xxx.com/hunan.m3u8' })]),
+      el('div', { class: 'row', style: 'align-items:center' }, [
+        el('label', { style: 'display:flex;gap:6px;align-items:center' }, [
+          el('input', { type: 'checkbox', id: 'liveSrcAlways' }),
+          '优先播放（always）',
+        ]),
+        el('button', { class: 'btn primary', type: 'submit' }, '导入并探测'),
+      ]),
+      el('p', { class: 'form-error hidden', id: 'liveImportErr' }),
+      el('div', { class: 'live-import-result hidden', id: 'liveImportResult' }),
+    ]);
+
+    // B 层：精选源全网探测
+    const pickCard = el('div', { class: 'panel-card' }, [
+      el('h3', {}, '全网精选源探测（B 层）'),
+      el('p', { class: 'desc' }, '调 pick-live-sources.mjs 从 11 个候选清单里拉频道 → 探测可达 → 固化 assets/*-live.m3u → commit + push。建议在国内网络里跑（运营商 IPTV 拒绝海外 IP）。'),
+      el('div', { class: 'row' }, [
+        el('button', { class: 'btn', id: 'livePickGithub', type: 'button' }, '触发 GitHub Actions workflow_dispatch'),
+        el('button', { class: 'btn', id: 'livePickLocal', type: 'button' }, '直接跑本机脚本（需国内网络）'),
+      ]),
+      el('p', { class: 'form-error hidden', id: 'livePickErr' }),
+      el('pre', { class: 'live-pick-output hidden', id: 'livePickOutput' }),
+    ]);
+
+    // 已有自定义源列表
+    const sourceListHost = el('div', { class: 'panel-card' }, [
+      el('h3', {}, '已添加的自定义源'),
+      el('div', { id: 'liveSourceList' }, ...(status.list.length ? [] : [el('p', { class: 'desc muted' }, '暂无自定义源')])),
+    ]);
+
+    // 当前快照概览
+    const snapshotCard = el('div', { class: 'panel-card' }, [
+      el('h3', {}, '当前直播快照'),
+      el('p', { class: 'desc' }, status.snapshot
+        ? `共 ${status.snapshot.total} 个频道，分布：${(status.snapshot.groups || []).map((g) => `${g.group}=${g.count}`).join(' / ') || '无分组'}`
+        : '快照未就绪，首次请求会自动采集'),
+      status.snapshot
+        ? el('div', { class: 'row' }, (status.snapshot.sources || []).map((s) =>
+            el('span', { class: `tag ${s.ok ? 'ok' : 'bad'}` }, `${s.name} ${s.ok ? s.count + '条' : '失败'}`)
+          ))
+        : el('span', { class: 'muted' }, '—'),
+    ]);
+
+    panel.appendChild(importForm);
+    panel.appendChild(pickCard);
+    panel.appendChild(sourceListHost);
+    panel.appendChild(snapshotCard);
+
+    // --- 绑定事件 ---
+    async function refreshSources() {
+      const s = await api('/api/admin/live/sources');
+      const host = document.getElementById('liveSourceList');
+      clear(host);
+      if (!s.list.length) {
+        host.appendChild(el('p', { class: 'desc muted' }, '暂无自定义源'));
+        return;
+      }
+      const table = el('table', { class: 'data-table' }, [
+        el('thead', {}, [
+          el('tr', {}, ['ID', '名称', 'URL', 'Always', '启用', '频道数', '更新时间', '操作'].map((h) => el('th', {}, h))),
+        ]),
+        el('tbody', {}, ...s.list.map((row) => el('tr', {}, [
+          el('td', {}, row.id),
+          el('td', {}, row.name),
+          el('td', {}, el('code', {}, row.url.length > 60 ? row.url.slice(0, 60) + '…' : row.url)),
+          el('td', {}, row.always ? '✓' : '—'),
+          el('td', {}, row.enabled ? '✓' : '—'),
+          el('td', {}, row.entry_count),
+          el('td', {}, new Date(row.updated_at).toLocaleString()),
+          el('td', {}, [
+            el('button', { class: 'btn sm', onclick: () => toggleEnable(row) }, row.enabled ? '停用' : '启用'),
+            el('button', { class: 'btn sm danger', onclick: () => deleteSource(row) }, '删除'),
+          ]),
+        ]))),
+      ]);
+      host.appendChild(table);
+    }
+
+    async function toggleEnable(row) {
+      await api(`/api/admin/live/sources/${row.id}`, { method: 'POST', body: { enabled: row.enabled ? 0 : 1 } });
+      toast(row.enabled ? '已停用' : '已启用');
+      await refreshSources();
+    }
+
+    async function deleteSource(row) {
+      if (!confirm(`确认删除「${row.name}」？`)) return;
+      await api(`/api/admin/live/sources/${row.id}`, { method: 'POST', body: { delete: true } });
+      toast('已删除');
+      await refreshSources();
+    }
+
+    document.getElementById('liveImportForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById('liveImportErr');
+      const resultEl = document.getElementById('liveImportResult');
+      errEl.classList.add('hidden');
+      resultEl.classList.add('hidden');
+      const payload = {
+        name: document.getElementById('liveSrcName').value.trim(),
+        url: document.getElementById('liveSrcUrl').value.trim(),
+        text: document.getElementById('liveSrcText').value.trim(),
+        always: document.getElementById('liveSrcAlways').checked,
+      };
+      try {
+        const res = await api('/api/admin/live/sources', { method: 'POST', body: payload });
+        resultEl.classList.remove('hidden');
+        resultEl.innerHTML = `
+          <p><strong>导入成功</strong> · 可达 ${res.aliveCount}/${res.totalEntries} 条</p>
+          <p class="desc">死链（${res.deadCount}）已剔除；新源已注入下次快照采集。</p>
+          ${res.alive.slice(0, 5).map((a) => `<code>${escapeHtml(a.name)}</code> — ${escapeHtml(a.url.slice(0, 60))}`).join('<br>')}
+        `;
+        await refreshSources();
+        toast('导入成功');
+      } catch (error) {
+        errEl.textContent = error.message;
+        errEl.classList.remove('hidden');
+      }
+    });
+
+    document.getElementById('livePickGithub').addEventListener('click', async () => {
+      const errEl = document.getElementById('livePickErr');
+      const outEl = document.getElementById('livePickOutput');
+      errEl.classList.add('hidden');
+      outEl.classList.add('hidden');
+      try {
+        const res = await api('/api/admin/live/pick', { method: 'POST', body: { group: 'all' } });
+        outEl.classList.remove('hidden');
+        outEl.textContent = JSON.stringify(res, null, 2);
+        toast('已触发');
+      } catch (error) {
+        errEl.textContent = error.message;
+        errEl.classList.remove('hidden');
+      }
+    });
+
+    document.getElementById('livePickLocal').addEventListener('click', async () => {
+      const errEl = document.getElementById('livePickErr');
+      const outEl = document.getElementById('livePickOutput');
+      errEl.classList.add('hidden');
+      outEl.classList.add('hidden');
+      try {
+        const res = await api('/api/admin/live/pick', { method: 'POST', body: { run_now: true, group: 'all' } });
+        outEl.classList.remove('hidden');
+        outEl.textContent = JSON.stringify(res, null, 2);
+        toast(res.ok ? '探测完成' : '失败');
+      } catch (error) {
+        errEl.textContent = error.message;
+        errEl.classList.remove('hidden');
+      }
+    });
+
+    await refreshSources();
   }
 
   // ---- 站点设置与授权 ----
