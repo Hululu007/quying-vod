@@ -89,6 +89,18 @@
 
   // ---- 授权卡密：本地存储 + 所有本站 API 请求自动透传 ----
   const CARD_KEY = 'qy_card_code';
+  // 卡密仅前 2 后 2 可见，其余打码：用于前台展示（配置地址、JSON 预览、弹窗），
+  // 复制/请求仍用完整卡密，不影响功能。
+  function maskCard(c) {
+    const s = String(c || '');
+    if (!s) return '';
+    return s.length <= 6 ? '••••••' : `${s.slice(0, 2)}••••••••${s.slice(-2)}`;
+  }
+  function maskCardInText(text) {
+    const c = cardCode();
+    if (!c) return text;
+    return String(text).split(c).join(maskCard(c));
+  }
   const DEVICE_KEY = 'qy_device_id';
   function cardCode() {
     try { return (localStorage.getItem(CARD_KEY) || '').trim(); } catch { return ''; }
@@ -126,7 +138,7 @@
       msg.textContent = message || '请输入授权卡密以访问片库';
       msg.style.cssText = 'font-size:13px;color:#999;margin-bottom:12px;';
       const input = document.createElement('input');
-      input.type = 'text';
+      input.type = 'password';
       input.placeholder = 'QY-XXXX-XXXX-XXXX';
       input.value = cardCode();
       input.style.cssText = 'width:100%;box-sizing:border-box;padding:10px;border:1px solid #333;border-radius:8px;background:#111;color:#eee;font-size:14px;';
@@ -1524,7 +1536,7 @@
     }
     const row = el('div', { class: 'copy-row' });
     const cfgUrl = `${location.origin}/api/vod/tvbox${card ? '?code=' + encodeURIComponent(card) : ''}`;
-    row.appendChild(el('code', {}, cfgUrl));
+    row.appendChild(el('code', {}, maskCardInText(cfgUrl)));
     const copyBtn = el('button', { class: 'btn', onclick: async () => {
       try { await navigator.clipboard.writeText(cfgUrl); copyBtn.textContent = '已复制 ✓'; setTimeout(() => copyBtn.textContent = '复制', 1500); }
       catch { copyBtn.textContent = '复制失败'; }
@@ -1547,7 +1559,7 @@
     panel.appendChild(pre);
     try {
       const data = await api('/api/vod/tvbox');
-      pre.textContent = JSON.stringify(data, null, 2);
+      pre.textContent = maskCardInText(JSON.stringify(data, null, 2));
     } catch (e) {
       pre.textContent = `加载失败：${e.message}`;
     }
@@ -1728,10 +1740,16 @@
   }
 
   async function boot() {
-    // URL 带 ?code= 时落地到本地，便于分享带授权的链接
+    // URL 带 ?code= 时落地到本地，便于分享带授权的链接；
+    // 落地后立即从地址栏/浏览器历史中抹掉卡密，避免截屏与分享时泄露。
     try {
       const urlCode = bootParams.get('code');
-      if (urlCode) localStorage.setItem(CARD_KEY, urlCode.trim());
+      if (urlCode) {
+        localStorage.setItem(CARD_KEY, urlCode.trim());
+        const clean = new URL(location.href);
+        clean.searchParams.delete('code');
+        history.replaceState(null, '', clean.toString());
+      }
     } catch {}
     deviceId();
     try {
