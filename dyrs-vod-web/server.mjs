@@ -240,6 +240,10 @@ function sendJson(res, status, data) {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   };
+  // RFC 9728：401 携带受保护资源元数据地址，便于 agent 发现授权服务器。
+  if (status === 401 && res.req && res.req.headers) {
+    headers['WWW-Authenticate'] = `Bearer resource_metadata="${publicBase(res.req)}/.well-known/oauth-protected-resource"`;
+  }
   // 后台响应不开放跨域，避免把登录态接口暴露给任意页面。
   if (!res.adminScope) {
     headers['Access-Control-Allow-Origin'] = '*';
@@ -3777,12 +3781,84 @@ async function handleRequest(req, res) {
       grant_types_supported: ['password'],
       response_types_supported: ['token'],
       token_endpoint_auth_methods_supported: ['none'],
+      // auth.md 的 agent 注册入口：本站为邀请制，激活码由管理员发放后按 /auth.md 的步骤注册。
+      agent_auth: {
+        skill: `${base}/auth.md`,
+        register_uri: `${base}/api/auth/register`,
+        identity_endpoint: `${base}/api/auth/register`,
+        identity_types_supported: ['service_auth'],
+        identity_assertion: {
+          assertion_types_supported: ['verified_email'],
+        },
+        credential_types_supported: ['bearer_token'],
+        claim_uri: `${base}/api/auth/verify-email`,
+        revocation_uri: `${base}/api/auth/logout`,
+      },
     };
     writeBody(res, 200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
       'Cache-Control': 'public, max-age=3600',
     }, Buffer.from(JSON.stringify(doc)));
+    return;
+  }
+  // OAuth 受保护资源元数据（RFC 9728）。
+  if (p === '/.well-known/oauth-protected-resource') {
+    const doc = {
+      resource: `${base}/api`,
+      resource_name: '趣影 VOD API',
+      authorization_servers: [base],
+      scopes_supported: ['catalog', 'live'],
+      bearer_methods_supported: ['header'],
+      resource_documentation: `${base}/auth.md`,
+    };
+    writeBody(res, 200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=3600',
+    }, Buffer.from(JSON.stringify(doc)));
+    return;
+  }
+  // Auth.md：面向 agent 的注册与凭据说明（https://auth-md.com）。
+  if (p === '/auth.md') {
+    const doc = `# auth.md — 趣影 agent 注册与凭据说明
+
+趣影是影视聚合与直播服务，把公开采集接口适配为 TVBox / MacCMS 兼容的 JSON 片库。受保护接口使用 Bearer token 鉴权。
+
+## 注册方式
+
+本站为邀请制：注册需要一个由站点管理员发放的激活码，不接受匿名或自助注册。
+
+1. 获取激活码：联系站点管理员。
+2. 注册账号：\`POST /api/auth/register\`
+   \`\`\`json
+   {"username":"agent-01","password":"********","email":"agent@example.com","code":"XXXX-XXXX-XXXX-XXXX"}
+   \`\`\`
+3. 验证邮箱：邮件会收到 6 位验证码，调用 \`POST /api/auth/verify-email\` 提交 \`{"email":"agent@example.com","code":"123456"}\`，或直接访问邮件中的验证链接。
+4. 获取令牌：\`POST /api/auth/token\`，\`Content-Type: application/x-www-form-urlencoded\`，请求体 \`grant_type=password&username=agent-01&password=********\`，响应中的 \`access_token\` 即 Bearer token。
+5. 调用接口：请求头 \`Authorization: Bearer <access_token>\`，也支持 \`?token=\` 与 \`X-Auth-Token\`。
+
+## 发现文档
+
+- 授权服务器元数据：\`/.well-known/oauth-authorization-server\`
+- 受保护资源元数据：\`/.well-known/oauth-protected-resource\`
+- 接口目录：\`/.well-known/api-catalog\`
+
+## 凭据生命周期
+
+- 令牌有效期 180 天。
+- 注销：\`POST /api/auth/logout\`（携带 Bearer token）。
+- 账号续期：\`POST /api/auth/renew\`（需要新的激活码）。
+
+## 速率限制
+
+- 令牌端点：同 IP 每 10 分钟最多 10 次请求。
+- 注册：同 IP 每 10 分钟最多 5 次请求。
+`;
+    writeBody(res, 200, {
+      'Content-Type': 'text/markdown; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600',
+    }, Buffer.from(doc));
     return;
   }
   if (p === '/.well-known/jwks.json') {

@@ -13,7 +13,8 @@ const DYNAMIC_EXACT = new Set([
   '/.well-known/acp.json', '/.well-known/api-catalog',
   '/.well-known/mcp/server-card.json', '/.well-known/agent-skills/index.json',
   '/.well-known/oauth-authorization-server', '/.well-known/jwks.json',
-  '/.well-known/openid-configuration',
+  '/.well-known/openid-configuration', '/.well-known/oauth-protected-resource',
+  '/auth.md',
 ]);
 
 // 面向 AI agent 的 Markdown 版本：Accept: text/markdown 时返回纯文本，
