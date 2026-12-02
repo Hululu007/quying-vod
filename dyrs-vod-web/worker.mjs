@@ -10,7 +10,29 @@ const DYNAMIC_EXACT = new Set([
   '/live.m3u', '/live-mini.m3u', '/live-proxy.m3u8', '/live-seg',
   '/vod', '/vod-pl', '/vod-seg', '/vod-key',
   '/api.php/provide/vod',
+  '/.well-known/acp.json', '/.well-known/api-catalog',
 ]);
+
+// 面向 AI agent 的 Markdown 版本：Accept: text/markdown 时返回纯文本，
+// 普通浏览器请求不带该头，继续走静态 HTML。
+const HOME_MARKDOWN = `# 趣影
+
+趣影是影视聚合与直播服务，把公开采集接口适配为 TVBox / MacCMS 兼容的 JSON 片库与 M3U 直播清单。本站不存储影片文件，播放时返回上游直链。
+
+## 主要入口
+- 首页：https://quying.de5.net/
+- 健康检查：https://quying.de5.net/api/health
+- 影片列表：https://quying.de5.net/api/vod/list?pg=1
+- 搜索：https://quying.de5.net/api/vod/search?wd=关键词
+- 影片详情：https://quying.de5.net/api/vod/detail?ids=cz-123
+- 直播清单：https://quying.de5.net/live.m3u
+
+## 说明
+- 片库、详情与播放解析需要账号令牌（?token=、X-Auth-Token 或 Authorization: Bearer）。
+- 站点地图：https://quying.de5.net/sitemap.xml
+- 接口目录：https://quying.de5.net/.well-known/api-catalog
+`;
+
 
 function isDynamic(pathname) {
   return pathname === '/api' || pathname.startsWith('/api/') || DYNAMIC_EXACT.has(pathname);
@@ -122,6 +144,22 @@ export default {
     // runtime.mjs 在模块加载时读取该全局变量判断运行环境。
     globalThis.__CF_ENV__ = env;
     const url = new URL(request.url);
+
+    // Markdown 内容协商：仅对首页生效，HTML 仍是浏览器默认。
+    const accept = request.headers.get('accept') || '';
+    if ((request.method === 'GET' || request.method === 'HEAD')
+      && /text\/markdown/i.test(accept)
+      && (url.pathname === '/' || url.pathname === '/index.html')) {
+      return new Response(request.method === 'HEAD' ? null : HOME_MARKDOWN, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'x-markdown-tokens': String(Math.ceil(HOME_MARKDOWN.length / 4)),
+          'Vary': 'Accept',
+          'Cache-Control': 'public, max-age=300',
+        },
+      });
+    }
 
     if (!isDynamic(url.pathname)) {
       return serveStatic(request, env, url);

@@ -1,0 +1,49 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "趣影 VOD API",
+    "version": "1.0.0",
+    "description": "趣影影视聚合服务接口。片库、搜索、详情与播放解析需要账号令牌（?token=、X-Auth-Token 或 Authorization: Bearer）。"
+  },
+  "servers": [
+    { "url": "https://quying.de5.net" }
+  ],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "健康检查",
+        "responses": { "200": { "description": "服务正常" } }
+      }
+    },
+    "/api/vod/list": {
+      "get": {
+        "summary": "影片列表",
+        "parameters": [
+          { "name": "pg", "in": "query", "schema": { "type": "integer" }, "description": "页码" },
+          { "name": "t", "in": "query", "schema": { "type": "string" }, "description": "分类 id" },
+          { "name": "year", "in": "query", "schema": { "type": "string" }, "description": "年份" }
+        ],
+        "responses": { "200": { "description": "影片列表" } }
+      }
+    },
+    "/api/vod/search": {
+      "get": {
+        "summary": "搜索影片",
+        "parameters": [
+          { "name": "wd", "in": "query", "required": true, "schema": { "type": "string" }, "description": "关键词" },
+          { "name": "pg", "in": "query", "schema": { "type": "integer" }, "description": "页码" }
+        ],
+        "responses": { "200": { "description": "搜索结果" } }
+      }
+    },
+    "/api/vod/detail": {
+      "get": {
+        "summary": "影片详情",
+        "parameters": [
+          { "name": "ids", "in": "query", "required": true, "schema": { "type": "string" }, "description": "逗号分隔的影片 id，如 cz-123" }
+        ],
+        "responses": { "200": { "description": "影片详情与剧集" } }
+      }
+    }
+  }
+}

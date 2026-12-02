@@ -230,6 +230,7 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
 };
 
 function sendJson(res, status, data) {
@@ -3628,6 +3629,47 @@ async function handleRequest(req, res) {
     const code = (url.searchParams.get('code') || '').trim();
     if (!code) { sendJson(res, 400, { ok: false, error: 'code is required' }); return; }
     sendJsonCacheable(res, 200, { ok: true, ...(STORES.adminStore ? await STORES.adminStore.verifyCard(code) : { valid: false, reason: '后台未启用' }) }, { sMaxAge: 60, maxAge: 10 });
+    return;
+  }
+
+  // ---- 机器可读发现文档：ACP 与服务目录（RFC 9727）----
+  if (p === '/.well-known/acp.json') {
+    const doc = {
+      protocol: {
+        name: 'acp',
+        version: '2026-12-02',
+        supported_versions: ['2026-12-02'],
+        documentation_url: `${base}/`,
+      },
+      api_base_url: `${base}/api`,
+      transports: ['rest'],
+      capabilities: {
+        services: ['catalog'],
+      },
+    };
+    writeBody(res, 200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=3600',
+    }, Buffer.from(JSON.stringify(doc)));
+    return;
+  }
+  if (p === '/.well-known/api-catalog') {
+    const doc = {
+      linkset: [
+        {
+          anchor: `${base}/api/vod`,
+          'service-desc': [{ href: `${base}/openapi.json`, type: 'application/openapi+json' }],
+          'service-doc': [{ href: `${base}/`, type: 'text/html' }],
+          status: [{ href: `${base}/api/health`, type: 'application/json' }],
+        },
+      ],
+    };
+    writeBody(res, 200, {
+      'Content-Type': 'application/linkset+json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=3600',
+    }, Buffer.from(JSON.stringify(doc)));
     return;
   }
 
