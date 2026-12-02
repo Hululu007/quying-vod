@@ -928,6 +928,27 @@
       });
     }
     modalCard.appendChild(playWrap);
+
+    // 预加载：在用户点击集数前，提前解析前几集地址并写入服务端短时缓存（PLAY_URL_CACHE，30 分钟）。
+    // 点击播放时缓存已命中，避免首次回源 fetchCzDetail 的 4-16s 等待；错误静默忽略，不阻塞 UI。
+    const preloading = new Set();
+    const preload = (id, p) => {
+      const k = `${id}:${p}`;
+      if (preloading.has(k)) return;
+      preloading.add(k);
+      api(`/resolve?id=${encodeURIComponent(id)}&p=${p}`).catch(() => {}).finally(() => preloading.delete(k));
+    };
+    let preloadCount = 0;
+    for (const s of sources) {
+      if (preloadCount >= 2) break;
+      for (const ep of s.episodes.slice(0, 3)) {
+        const m = ep.url.match(/[?&]id=([^&]+)&p=(\d+)/);
+        if (!m) continue;
+        preload(decodeURIComponent(m[1]), Number(m[2]));
+        preloadCount += 1;
+        if (preloadCount >= 6) break;
+      }
+    }
   }
 
   function closeModal() { modal.classList.add('hidden'); }

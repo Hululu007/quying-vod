@@ -1974,44 +1974,43 @@ function titleKey(value) {
     .replace(/[\s:：·,，.。!！?？'’"“”()（）\-_/\\|【】\[\]{}]+/g, '');
 }
 
-// 播放地址短时内存缓存：同一集 5 分钟内复用已解析结果，避免重复回源采集（不入库，符合短期有效约束）。
+// 播放地址短时内存缓存：同一集 30 分钟内复用已解析结果，避免重复回源采集（不入库，符合短期有效约束）。
+// 过期后保留 stale 副本：回源失败时返回 stale，避免播放中断；回源成功则异步刷新。
 const PLAY_URL_CACHE = new Map();
 const PLAY_URL_CACHE_TTL = 30 * 60 * 1000;
+const PLAY_URL_STALE_TTL = 24 * 60 * 60 * 1000; // stale 副本最多保留 24 小时
 const PLAY_URL_INFLIGHT = new Map();
+const PLAY_URL_REFRESHING = new Set();
 
 async function resolvePlayback(id, seq, refresh = false) {
   const key = `${id}:${seq}`;
+  const now = Date.now();
   if (!refresh) {
     const hit = PLAY_URL_CACHE.get(key);
-    if (hit && Date.now() - hit.ts < PLAY_URL_CACHE_TTL) return hit.value;
+    if (hit) {
+      const age = now - hit.ts;
+      if (age < PLAY_URL_CACHE_TTL) return hit.value; // 新鲜，直接返回
+      if (age < PLAY_URL_STALE_TTL && !PLAY_URL_REFRESHING.has(key)) {
+        // 过期但仍在 stale 窗口：先返回旧结果，后台异步刷新，不阻塞播放。
+        PLAY_URL_REFRESHING.add(key);
+        ;(async () => {
+          try { await refreshPlayback(key, id, seq); } catch {} finally { PLAY_URL_REFRESHING.delete(key); }
+        })();
+        return hit.value;
+      }
+    }
     const pending = PLAY_URL_INFLIGHT.get(key);
     if (pending) return pending;
   }
   const task = (async () => {
-    const row = await detailForPlay(id);
-    // 厂长/暴风均为直链媒体（m3u8），无需回放页 HTML 解析。
-    let episodes = row ? playableGroups(row.vod_play_url).flat() : [];
-    // 暴风自身播放地址自 2026-11 起全站 404：解析时改用对位到的厂长剧集（按同集序号）；
-    // 对位不到就明确报「暂无线路」，不再去请求已失效的暴风地址。
-    if (row && !isCzId(id)) {
-      const matched = await czCounterpartRow(row);
-      episodes = matched ? playableGroups(matched.vod_play_url).flat() : [];
-    }
-    const ep = episodes[seq];
-    if (!ep) {
-      const error = new Error(isCzId(id) ? 'episode not found' : '该影片暂无可播线路');
-      error.status = 404;
+    try {
+      return await refreshPlayback(key, id, seq);
+    } catch (error) {
+      // 回源失败：若有 stale 副本，返回它并标记，让播放继续；否则抛错。
+      const stale = PLAY_URL_CACHE.get(key);
+      if (stale && now - stale.ts < PLAY_URL_STALE_TTL) return stale.value;
       throw error;
     }
-    const media = new URL(ep.url);
-    const value = { media, name: ep.name };
-    PLAY_URL_CACHE.set(key, { value, ts: Date.now() });
-    if (PLAY_URL_CACHE.size > 2000) {
-      for (const [k, v] of PLAY_URL_CACHE) {
-        if (Date.now() - v.ts >= PLAY_URL_CACHE_TTL) PLAY_URL_CACHE.delete(k);
-      }
-    }
-    return value;
   })();
   PLAY_URL_INFLIGHT.set(key, task);
   try {
@@ -2019,6 +2018,33 @@ async function resolvePlayback(id, seq, refresh = false) {
   } finally {
     PLAY_URL_INFLIGHT.delete(key);
   }
+}
+
+async function refreshPlayback(key, id, seq) {
+  const row = await detailForPlay(id);
+  // 厂长/暴风均为直链媒体（m3u8），无需回放页 HTML 解析。
+  let episodes = row ? playableGroups(row.vod_play_url).flat() : [];
+  // 暴风自身播放地址自 2026-11 起全站 404：解析时改用对位到的厂长剧集（按同集序号）；
+  // 对位不到就明确报「暂无线路」，不再去请求已失效的暴风地址。
+  if (row && !isCzId(id)) {
+    const matched = await czCounterpartRow(row);
+    episodes = matched ? playableGroups(matched.vod_play_url).flat() : [];
+  }
+  const ep = episodes[seq];
+  if (!ep) {
+    const error = new Error(isCzId(id) ? 'episode not found' : '该影片暂无可播线路');
+    error.status = 404;
+    throw error;
+  }
+  const media = new URL(ep.url);
+  const value = { media, name: ep.name };
+  PLAY_URL_CACHE.set(key, { value, ts: Date.now() });
+  if (PLAY_URL_CACHE.size > 2000) {
+    for (const [k, v] of PLAY_URL_CACHE) {
+      if (Date.now() - v.ts >= PLAY_URL_CACHE_TTL) PLAY_URL_CACHE.delete(k);
+    }
+  }
+  return value;
 }
 
 // RFC 8288 / RFC 9727：首页 Link 头指向机器可读资源，便于 agent 发现。
