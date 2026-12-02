@@ -7,10 +7,14 @@
   "observability": {
     "enabled": true
   },
-  // 定时任务：每 10 分钟推进一轮目录采集；整点时预热直播快照（见 worker.mjs scheduled）。
+  // 定时任务：每 10 分钟推进一轮目录采集；整点单独预热直播快照（见 worker.mjs scheduled）。
   "triggers": {
-    "crons": ["*/10 * * * *"]
+    "crons": ["*/10 * * * *", "0 * * * *"]
   },
+  // 海报图床缓存：命中直接出图，避免每次回源上游；30 天后自动过期由上游图床再次兜底。
+  "kv_namespaces": [
+    { "binding": "POSTER_CACHE", "id": "972ab438c73249fbadb0f1615960f3c9" }
+  ],
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",

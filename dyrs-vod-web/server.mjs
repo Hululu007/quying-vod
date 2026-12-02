@@ -656,12 +656,18 @@ function rewriteVodPlaylist(text, base, secret, manifestUrl) {
 }
 
 async function fetchVodPlaylist(target, base, secret) {
-  const r = await httpGetText(target, {
+  const attempt = () => httpGetText(target, {
     headers: { ...vodUpstreamHeaders(target), Accept: 'application/vnd.apple.mpegurl,application/x-mpegURL,*/*', 'Accept-Encoding': 'identity' },
     timeout: UPSTREAM_TIMEOUT_MS,
     deadline: Date.now() + UPSTREAM_TIMEOUT_MS,
     followRedirects: true,
   });
+  let r = await attempt();
+  // 上游 CDN 对 Workers/Serverless 共享出口会偶发限流或抖动，退避后重试一次再判失败。
+  if (r.error || r.status < 200 || r.status >= 300) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    r = await attempt();
+  }
   if (r.error || r.status < 200 || r.status >= 300) {
     const error = new Error('media playlist unavailable');
     error.status = 502;
@@ -2556,12 +2562,13 @@ async function handleAdmin(req, res, p, url) {
     try { body = await readJsonBody(req); } catch { body = {}; }
     if (!await adminToken(req)) {
       const settings = await STORES.adminStore.getSettings();
-      const expected = String(settings.collect_token || '');
+      // 采集密钥：后台生成的（存库）或 Worker secret COLLECT_TOKEN（供 Cron 调用）
+      const expectedList = [String(settings.collect_token || ''), String(ENV.COLLECT_TOKEN || '')].filter(Boolean);
       // 只接受请求体或请求头，拒绝 query（会进访问日志 / Referer / 浏览器历史）
       const given = String(body.token || req.headers['x-collect-token'] || '');
       const wait = throttleWait(req, 'collect', 20);
       if (wait) { tooManyAttempts(res, wait); return; }
-      if (!expected || !safeEqual(given, expected)) {
+      if (!expectedList.length || !expectedList.some((expected) => safeEqual(given, expected))) {
         throttleHit(req, 'collect', 10 * 60 * 1000);
         sendJson(res, 401, { ok: false, error: '采集密钥无效' });
         return;
@@ -3240,18 +3247,43 @@ async function handleRequest(req, res) {
       sendJson(res, 403, { ok: false, error: 'host not allowed' });
       return;
     }
+    // 海报缓存层（Workers）：KV 存二进制，命中直接出图，不再回源上游图床。
+    // 同一张图 token 稳定 → 缓存键稳定；30 天过期后自然回源刷新。
+    const kv = isWorkers ? (globalThis.__CF_ENV__ && globalThis.__CF_ENV__.POSTER_CACHE) : null;
+    const kvKey = kv ? `p/${crypto.createHash('sha256').update(parsed.toString()).digest('hex')}` : '';
+    if (kv) {
+      try {
+        const hit = await kv.getWithMetadata(kvKey, 'arrayBuffer');
+        if (hit && hit.value) {
+          const cached = Buffer.from(hit.value);
+          writeBody(res, 200, {
+            'Content-Type': (hit.metadata && hit.metadata.ct) || 'image/jpeg',
+            'Cache-Control': 'public, max-age=2592000, immutable',
+          }, cached);
+          return;
+        }
+      } catch (error) {
+        console.warn('[poster-cache] read failed:', String((error && error.message) || error));
+      }
+    }
     const r = await fetchImage(parsed.toString());
     const ct = (r.headers && r.headers['content-type']) || '';
     if (r.error || r.status < 200 || r.status >= 300 || !ct.startsWith('image/')) {
       sendJson(res, 404, { ok: false, error: 'image unavailable' });
       return;
     }
-    res.writeHead(200, {
+    if (kv && r.body && r.body.length) {
+      try {
+        const ab = r.body.buffer.slice(r.body.byteOffset, r.body.byteOffset + r.body.byteLength);
+        await kv.put(kvKey, ab, { expirationTtl: 2592000, metadata: { ct } });
+      } catch (error) {
+        console.warn('[poster-cache] write failed:', String((error && error.message) || error));
+      }
+    }
+    writeBody(res, 200, {
       'Content-Type': ct,
-      'Content-Length': r.body.length,
-      'Cache-Control': 'public, max-age=86400',
-    });
-    res.end(r.body);
+      'Cache-Control': 'public, max-age=2592000, immutable',
+    }, r.body);
     return;
   }
 

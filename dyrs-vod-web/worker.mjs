@@ -3,10 +3,13 @@
 import { Buffer } from 'node:buffer';
 
 // 由 server.mjs 动态处理的路径（其余视为静态资源）。
+// 注意：这里必须与 server.mjs 的路由保持一致，漏掉任意一条都会被 Static Assets
+// 当成静态文件处理（表现为 307 跳转或 index.html），播放链路会直接断。
 const DYNAMIC_EXACT = new Set([
-  '/play.m3u8', '/resolve', '/img', '/live.m3u',
-  '/live-proxy.m3u8', '/live-seg',
-  '/vod', '/api.php/provide/vod',
+  '/play.m3u8', '/watch.m3u8', '/resolve', '/img',
+  '/live.m3u', '/live-mini.m3u', '/live-proxy.m3u8', '/live-seg',
+  '/vod', '/vod-pl', '/vod-seg', '/vod-key',
+  '/api.php/provide/vod',
 ]);
 
 function isDynamic(pathname) {
@@ -19,7 +22,9 @@ function getApp() {
   return appPromise;
 }
 
-// 请求体一次性读完；readJsonBody 依赖 data/end 事件，这里在微任务里补发。
+// 请求体一次性读完；readJsonBody 依赖 data/end 事件。
+// 注意：必须等监听器真正注册后再派发事件。之前用 queueMicrotask 统一派发，
+// 会在 await getApp() 让出控制权时先于 requestHandler 注册监听器执行，事件丢失导致 POST 永久挂起。
 function makeRequest(request, url, body) {
   const listeners = { data: [], end: [], error: [] };
   const headers = {};
@@ -32,14 +37,13 @@ function makeRequest(request, url, body) {
     headers,
     on(event, handler) {
       (listeners[event] || (listeners[event] = [])).push(handler);
+      // 针对每个监听器单独派发，保证顺序 data → end。
+      if (event === 'data' && body && body.length) queueMicrotask(() => handler(body));
+      if (event === 'end') queueMicrotask(() => handler());
       return req;
     },
     destroy() {},
   };
-  queueMicrotask(() => {
-    if (body && body.length) for (const handler of listeners.data) handler(body);
-    for (const handler of listeners.end) handler();
-  });
   return req;
 }
 
@@ -130,6 +134,19 @@ export default {
         // 直播清单采集耗时较长，放到响应之后进行，避免首个请求 30s 超时。
         ctx.waitUntil(app.warmLiveSnapshot().catch(() => {}));
       }
+      // 海报：先查边缘 Cache API，命中直接返回，连 KV 读取都省掉。
+      // /img?t= 的 token 对同一张图稳定，缓存键天然稳定。
+      if (url.pathname === '/img' && request.method === 'GET') {
+        const cacheKey = new Request(url.toString(), { method: 'GET' });
+        const cached = await caches.default.match(cacheKey);
+        if (cached) return cached;
+        const req = makeRequest(request, url, null);
+        const res = makeResponse(req);
+        await app.requestHandler(req, res);
+        const response = res.toResponse();
+        if (response.status === 200) ctx.waitUntil(caches.default.put(cacheKey, response.clone()));
+        return response;
+      }
       const body = request.method === 'GET' || request.method === 'HEAD'
         ? null
         : Buffer.from(await request.arrayBuffer());
@@ -145,21 +162,13 @@ export default {
     }
   },
 
-  // Cloudflare Cron：每 10 分钟推进一轮目录采集，每小时预热一次直播快照。
+  // Cloudflare Cron 分发：
+  //   */10 * * * * → 推进一轮目录采集
+  //   0 * * * *    → 预热直播快照（独立 cron，避免依赖分钟数判断）
   async scheduled(event, env, ctx) {
-    const token = String(env.COLLECT_TOKEN || '').trim();
-    ctx.waitUntil((async () => {
-      if (token) {
-        try {
-          const res = await internalPost(env, '/api/admin/collect', { token, pages: 2 });
-          if (!res.ok) console.warn(`[cron] collect HTTP ${res.status}`);
-        } catch (error) {
-          console.warn('[cron] collect failed:', (error && error.message) || error);
-        }
-      } else {
-        console.warn('[cron] COLLECT_TOKEN 未配置，跳过目录采集');
-      }
-      if (new Date(event.scheduledTime).getUTCMinutes() === 0) {
+    const cron = String(event.cron || '');
+    if (cron === '0 * * * *') {
+      ctx.waitUntil((async () => {
         try {
           // 走内部路由而不是直接调用：需要 requestStores 上下文，快照才会写回数据库。
           const res = await internalGet(env, '/api/live/warm');
@@ -169,6 +178,20 @@ export default {
         } catch (error) {
           console.warn('[cron] live warm failed:', (error && error.message) || error);
         }
+      })());
+      return;
+    }
+    const token = String(env.COLLECT_TOKEN || '').trim();
+    ctx.waitUntil((async () => {
+      if (!token) {
+        console.warn('[cron] COLLECT_TOKEN 未配置，跳过目录采集');
+        return;
+      }
+      try {
+        const res = await internalPost(env, '/api/admin/collect', { token, pages: 2 });
+        if (!res.ok) console.warn(`[cron] collect HTTP ${res.status}`);
+      } catch (error) {
+        console.warn('[cron] collect failed:', (error && error.message) || error);
       }
     })());
   },
