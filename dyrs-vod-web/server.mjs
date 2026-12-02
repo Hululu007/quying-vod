@@ -3786,7 +3786,7 @@ async function handleRequest(req, res) {
         skill: `${base}/auth.md`,
         register_uri: `${base}/api/auth/register`,
         identity_endpoint: `${base}/api/auth/register`,
-        identity_types_supported: ['service_auth'],
+        identity_types_supported: ['identity_assertion', 'service_auth'],
         identity_assertion: {
           assertion_types_supported: ['verified_email'],
         },
