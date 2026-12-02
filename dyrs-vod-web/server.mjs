@@ -3805,7 +3805,7 @@ async function handleRequest(req, res) {
   // OAuth 受保护资源元数据（RFC 9728）。
   if (p === '/.well-known/oauth-protected-resource') {
     const doc = {
-      resource: `${base}/api`,
+      resource: base,
       resource_name: '趣影 VOD API',
       authorization_servers: [base],
       scopes_supported: ['catalog', 'live'],
