@@ -16,13 +16,17 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
+  // 自定义域：域名 zone 与本 Worker 同账号（Ly1644777），deploy 时自动绑定并签发证书。
+  "routes": [
+    { "pattern": "quying.de5.net", "custom_domain": true }
+  ],
   // 数据库二选一：
   // 1) Hyperdrive（当前启用）：Serverless 连接池 + 就近接入，连接串由绑定注入；
   // 2) `wrangler secret put DATABASE_URL` 写入 Neon 连接串（server 会自动读取，作为兜底）。
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
-      "id": "6cc0411ac1ce40a1bf69bd720eb90f47"
+      "id": "cdc901a1fee044779105762a048ac002"
     }
   ],
   "vars": {
