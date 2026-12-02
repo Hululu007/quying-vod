@@ -963,6 +963,12 @@ function normalizeCzRow(row, headlineId) {
   if (!row || typeof row !== 'object') return null;
   const out = { ...row };
   out.vod_id = `cz-${row.vod_id}`;
+  // ac=list 是精简行（只有名称/分类/备注），而 ac=detail 批量补全单次要 4-16 秒、
+  // 体积 460 KB，必然撞上 5 秒上游 deadline。海报路径由 vod_id 直接拼接即可
+  // （实测 p1.czzyplay.com/images/<id>/poster 全部 200），省掉整轮补全请求。
+  if (!out.vod_pic && /^\d{1,10}$/.test(String(row.vod_id || ''))) {
+    out.vod_pic = `https://p1.czzyplay.com/images/${row.vod_id}/poster`;
+  }
   const hid = String(headlineId || '')
     || CZ_LEAF_TO_HEADLINE[String(row.type_id_1)]
     || CZ_LEAF_TO_HEADLINE[String(row.type_id)]
@@ -985,10 +991,15 @@ async function fetchCzList({ pg, t }) {
   const list = [];
   let upstreamPagecount = 1;
   let total = 0;
-  for (let i = 0; i < pagesNeeded; i += 1) {
+  // 每页都要 1.5-2.5 秒，串行两页会把首屏拖到 5 秒以上；并发拉取由 hostSlot
+  // 统一排队（间隔 400ms），总耗时接近单页 RTT。按页序汇总，保证结果稳定。
+  const pages = await Promise.all(Array.from({ length: pagesNeeded }, (_, i) => {
     const params = { ac: 'list', pg: upstreamStart + i };
     if (czType) params.t = czType;
-    const data = await czJson(params, TTL.list);
+    return czJson(params, TTL.list).catch(() => null);
+  }));
+  for (const data of pages) {
+    if (!data) continue;
     upstreamPagecount = Math.max(upstreamPagecount, Number(data.pagecount) || 1);
     total += Number(data.total) || 0;
     for (const item of (Array.isArray(data.list) ? data.list : [])) {
@@ -1007,39 +1018,6 @@ async function fetchCzList({ pg, t }) {
   };
 }
 
-// 厂长 ac=list 是精简行（缺年份/地区/演员/播放地址），批量补一次详情。
-// 返回补全统计 { filled, total }；filled < total 时调用方应标记 partial。
-async function hydrateCz(list) {
-  const ids = list.map((v) => czRawId(v.vod_id)).filter(Boolean).slice(0, PAGE_SIZE);
-  if (!ids.length) return { filled: 0, total: 0 };
-  const byId = new Map();
-  // MacCMS 的 ac=detail 对 ids 有数量上限（实测 20），超出部分被静默丢弃，
-  // 会导致整页后半段没有海报/年份等字段；按 20 个一批补全。
-  for (let i = 0; i < ids.length; i += 20) {
-    const data = await czJson({ ac: 'detail', ids: ids.slice(i, i + 20).join(',') }, TTL.list).catch(() => null);
-    if (!data || !Array.isArray(data.list)) continue;
-    for (const v of data.list) byId.set(String(v.vod_id), v);
-  }
-  // 对首批请求漏掉的 ID 做一次单独重试（上游偶发抖动导致的批次失败）
-  const missing = ids.filter((id) => !byId.has(id));
-  if (missing.length && missing.length <= 20) {
-    const retry = await czJson({ ac: 'detail', ids: missing.join(',') }, TTL.list).catch(() => null);
-    if (retry && Array.isArray(retry.list)) {
-      for (const v of retry.list) byId.set(String(v.vod_id), v);
-    }
-  }
-  let filled = 0;
-  for (let i = 0; i < list.length; i += 1) {
-    const rawId = czRawId(list[i].vod_id);
-    const full = byId.get(rawId);
-    if (full) {
-      list[i] = { ...list[i], ...normalizeCzRow(full, String(list[i].type_id || '')) };
-      filled += 1;
-    }
-  }
-  return { filled, total: ids.length };
-}
-
 async function fetchCzDetail(ids) {
   const raw = String(ids).split(',').map((s) => czRawId(s.trim())).filter(Boolean).join(',');
   if (!raw) return [];
@@ -1051,12 +1029,7 @@ async function fetchCzSearch(wd, pg, withPlay) {
   const page = parsePage(pg);
   const data = await czJson({ ac: withPlay ? 'detail' : 'list', wd, pg: page }, TTL.list);
   const list = (Array.isArray(data.list) ? data.list : []).map((r) => normalizeCzRow(r));
-  const result = { page, pagecount: Number(data.pagecount) || 1, total: Number(data.total) || 0, list };
-  if (!withPlay) {
-    const h = await hydrateCz(list);
-    if (h.total && h.filled / h.total < 0.9) result.partial = true;
-  }
-  return result;
+  return { page, pagecount: Number(data.pagecount) || 1, total: Number(data.total) || 0, list };
 }
 
 // 上游每个镜像都有排队间隔，串行叠加会让首屏多等好几秒；这里限定并发跑完一批请求。
@@ -1198,10 +1171,7 @@ async function fetchListLive({ pg, t, year, withPlay }) {
   const canUseCz = !year && (!headlineId || CZ_HEADLINE_TYPES[headlineId]);
   if (canUseCz) {
     try {
-      const data = await fetchCzList({ pg, t: headlineId });
-      const h = await hydrateCz(data.list); // ac=list 是精简行，补全年份/地区/演员/播放地址
-      if (h.total && h.filled / h.total < 0.9) data.partial = true;
-      return data;
+      return await fetchCzList({ pg, t: headlineId });
     } catch {}
   }
   return fetchBfzyList({ pg, t, year, withPlay });
@@ -1371,8 +1341,27 @@ async function catalogQuery(key, ttl, loader, localLoader) {
     const slimCached = guardSlim && cachedIsSlim(cached);
     if (!slimCached && !cached.stale) return cached.value;
     // Serverless 实例在响应结束后随时会被回收，后台刷新往往来不及落库。
-    // 代价是过期后的第一次请求要同步刷新，但能保证采集结果必定写入数据库。
+    // 完整但过期的缓存：先返回旧页面，再用 ctx.waitUntil 保证后台刷新一定落库，
+    // 避免过期后的首个请求（每 60 分钟一次）同步等待 5-8 秒。
     if (ENV.VERCEL || isWorkers) {
+      const ctx = globalThis.__CF_CTX__;
+      if (!slimCached && ctx && typeof ctx.waitUntil === 'function' && !catalogRefreshing.has(key)) {
+        catalogRefreshing.add(key);
+        ctx.waitUntil((async () => {
+          try {
+            const value = await loader();
+            if (value && !shortLived(value)) {
+              await saveCatalogQuery(key, value, ttl);
+              pageMemSet(key, value, ttl);
+            }
+          } catch {
+            // 后台刷新失败继续沿用旧缓存，下一个过期请求再试。
+          } finally {
+            catalogRefreshing.delete(key);
+          }
+        })());
+        return cached.value;
+      }
       try {
         const value = await loader();
         if (value && shortLived(value)) {
@@ -1613,18 +1602,7 @@ async function fetchRankedList(kind, pg, withPlay, year) {
 async function fetchRankedListUpstream(kind, pg, withPlay, year) {
   const page = parsePage(pg);
   const y = parseYear(year);
-  if (kind === 'new' && !y) {
-    const data = await fetchCzList({ pg: page, t: '', year: '', withPlay });
-    const h = await hydrateCz(data.list);
-    const result = {
-      page,
-      pagecount: Math.max(1, Number(data.pagecount) || 1),
-      total: Number(data.total) || (data.list || []).length,
-      list: data.list || [],
-    };
-    if (h.total && h.filled / h.total < 0.9) result.partial = true;
-    return result;
-  }
+  if (kind === 'new' && !y) return fetchCzList({ pg: page, t: '' });
   const all = [];
   const seen = new Set();
   // 榜单回退要扫多页上游，串行等于把每页的排队间隔叠起来；并发着色但保持页序稳定。

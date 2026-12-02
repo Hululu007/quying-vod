@@ -155,6 +155,8 @@ export default {
   async fetch(request, env, ctx) {
     // runtime.mjs 在模块加载时读取该全局变量判断运行环境。
     globalThis.__CF_ENV__ = env;
+    // 供 server.mjs 在过期缓存时用 waitUntil 后台刷新（保证实例回收前落库）。
+    globalThis.__CF_CTX__ = ctx;
     const url = new URL(request.url);
 
     // Markdown 内容协商：仅对首页生效，HTML 仍是浏览器默认。
