@@ -8,8 +8,10 @@ const ADMIN_METHODS = [
   'createSession', 'validateSession', 'destroySession',
   'listAds', 'publicAds', 'createAd', 'updateAd', 'deleteAd',
   'generateCards', 'listCards', 'exportCards', 'setCardStatus', 'deleteCard',
-  'verifyCard', 'authorizeCard', 'overview',
-  'listCardDevices', 'unbindCardDevice',
+  'verifyCard', 'overview',
+  'registerAccount', 'loginAccount', 'renewAccount', 'accountFromToken', 'destroyAuthToken',
+  'getAccount', 'listAccounts', 'createAccount', 'updateAccount', 'deleteAccount', 'exportAccounts',
+  '_legacyCardValid',
   'listManualVods', 'saveManualVod', 'deleteManualVod',
 ];
 

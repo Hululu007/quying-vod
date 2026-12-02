@@ -208,6 +208,7 @@
       if (name === 'overview') await renderOverview();
       else if (name === 'ads') await renderAds();
       else if (name === 'cards') await renderCards();
+      else if (name === 'accounts') await renderAccounts();
       else if (name === 'videos') await renderVideos();
       else if (name === 'collect') await renderCollect();
       else if (name === 'live') await renderLive();
@@ -232,13 +233,15 @@
       statCard('轮播广告', `${data.carousel} / 5`, '首页顶部轮播位'),
       statCard('导航广告', `${data.navAds} / 5`, '导航栏文字链接'),
       statCard('卡密总数', data.cardsTotal, `未用 ${data.cards.unused} · 已用 ${data.cards.used}`),
+      statCard('账号总数', data.accounts ? data.accounts.total : 0, data.accounts ? `有效 ${data.accounts.active} · 过期 ${data.accounts.expired}` : ''),
     ]));
     panel.appendChild(el('div', { class: 'panel-card' }, [
       el('h3', {}, '常用操作'),
-      el('p', { class: 'desc' }, '广告位影响前台首屏展示；卡密可用于后续会员/授权分发；站点设置会即时同步到前台。'),
+      el('p', { class: 'desc' }, '广告位影响前台首屏展示；卡密作为激活码发放，用户在注册时激活账号；站点设置会即时同步到前台。'),
       el('div', { class: 'actions' }, [
         el('button', { class: 'btn small', onclick: () => { tab = 'ads'; document.querySelector('.side-link[data-tab="ads"]').click(); } }, '管理广告位'),
-        el('button', { class: 'btn small ghost', onclick: () => { tab = 'cards'; document.querySelector('.side-link[data-tab="cards"]').click(); } }, '生成卡密'),
+        el('button', { class: 'btn small ghost', onclick: () => { tab = 'cards'; document.querySelector('.side-link[data-tab="cards"]').click(); } }, '生成激活码'),
+        el('button', { class: 'btn small ghost', onclick: () => { tab = 'accounts'; document.querySelector('.side-link[data-tab="accounts"]').click(); } }, '管理账号'),
         el('button', { class: 'btn small ghost', onclick: () => { tab = 'settings'; document.querySelector('.side-link[data-tab="settings"]').click(); } }, '修改站点信息'),
       ]),
     ]));
@@ -391,7 +394,7 @@
   function generateForm() {
     const form = el('form', { class: 'panel-card' }, [
       el('h3', {}, '批量生成卡密'),
-      el('p', { class: 'desc' }, '卡密可用于会员开通、TVBox 授权或活动分发；生成后可复制或导出 CSV。'),
+      el('p', { class: 'desc' }, '卡密作为账号激活码/续期码使用：用户注册时提交激活码开通账号，或在账号面板中续期。生成后可复制或导出 CSV。'),
       el('div', { class: 'row' }, [
         el('div', { class: 'field' }, [el('label', {}, '数量（1-500）'), el('input', { id: 'cardCount', type: 'number', value: '10', min: '1', max: '500' })]),
         el('div', { class: 'field' }, [el('label', {}, '有效天数（0 = 永久）'), el('input', { id: 'cardDays', type: 'number', value: '30' })]),
@@ -427,80 +430,12 @@
   }
 
   async function renderCards() {
-    setHead('卡密', '生成、查询与停用授权卡密');
+    setHead('卡密', '生成、查询与停用账号激活码');
     panel.appendChild(generateForm());
     panel.appendChild(cardFilterBar());
     const host = el('div', { id: 'cardsTableHost', class: 'panel-card' });
     panel.appendChild(host);
-    panel.appendChild(el('div', { id: 'cardDevicesHost', class: 'panel-card' }));
     await renderCardsTable(host);
-  }
-
-  // 已绑设备面板：查看每张卡密的设备占用，支持单台/全部解绑
-  async function showCardDevices(code) {
-    const host = document.getElementById('cardDevicesHost');
-    if (!host) return;
-    clear(host);
-    host.appendChild(el('p', { class: 'desc' }, '加载设备中…'));
-    try {
-      const data = await api(`/api/admin/cards/devices?code=${encodeURIComponent(code)}`);
-      clear(host);
-      host.appendChild(el('h3', {}, `设备绑定 · ${code}`));
-      host.appendChild(el('p', { class: 'desc' },
-        `每张卡密最多 ${data.maxDevices} 台活跃设备，闲置 ${data.idleDays} 天自动释放名额；也可在此手动解绑。`));
-      if (!data.devices.length) {
-        host.appendChild(el('div', { class: 'empty' }, '暂无绑定设备'));
-        return;
-      }
-      const rows = data.devices.map((d) => el('tr', {}, [
-        el('td', {}, el('span', { class: 'code', title: d.device_id }, d.device_id.length > 20 ? `${d.device_id.slice(0, 20)}…` : d.device_id)),
-        el('td', {}, el('span', { class: `badge ${d.legacy ? 'used' : 'on'}`, title: d.legacy ? '无上报标识的兜底记录（卡密+UA 哈希）' : '客户端上报 did 的真设备' }, d.legacy ? '兜底' : '真设备')),
-        el('td', {}, d.ip || '—'),
-        el('td', {}, el('span', { title: d.ua }, d.ua ? (d.ua.length > 36 ? `${d.ua.slice(0, 36)}…` : d.ua) : '—')),
-        el('td', {}, fmtTime(d.last_seen)),
-        el('td', {}, el('button', {
-          class: 'btn small danger',
-          onclick: async () => {
-            try {
-              await api('/api/admin/cards/unbind', { method: 'POST', body: { code, deviceId: d.device_id } });
-              toast('已解绑');
-              showCardDevices(code);
-            } catch (error) { toast(error.message, 'err'); }
-          },
-        }, '解绑')),
-      ]));
-      host.appendChild(el('div', { class: 'table-wrap' }, el('table', { class: 'data' }, [
-        el('thead', {}, el('tr', {}, ['设备标识', '类型', 'IP', 'UA', '最近活跃', '操作'].map((h) => el('th', {}, h)))),
-        el('tbody', {}, rows),
-      ])));
-      host.appendChild(el('div', { class: 'actions', style: 'margin-top:12px' }, [
-        el('button', {
-          class: 'btn small ghost',
-          onclick: async () => {
-            if (!confirm(`确定清理 ${code} 的全部兜底记录（auto- 前缀，真设备保留）？`)) return;
-            try {
-              await api('/api/admin/cards/unbind', { method: 'POST', body: { code, legacyOnly: true } });
-              toast('兜底记录已清理');
-              showCardDevices(code);
-            } catch (error) { toast(error.message, 'err'); }
-          },
-        }, '清理兜底记录'),
-        el('button', {
-          class: 'btn small ghost',
-          onclick: async () => {
-            if (!confirm(`确定解绑 ${code} 的全部设备？`)) return;
-            try {
-              await api('/api/admin/cards/unbind', { method: 'POST', body: { code } });
-              toast('已全部解绑');
-              showCardDevices(code);
-            } catch (error) { toast(error.message, 'err'); }
-          },
-        }, '全部解绑'),
-      ]));
-    } catch (error) {
-      clear(host);
-      host.appendChild(el('div', { class: 'empty' }, `加载失败：${error.message}`));
-    }
   }
 
   async function renderCardsTable(host) {
@@ -521,10 +456,6 @@
         el('td', {}, card.note || '—'),
         el('td', {}, fmtTime(card.createdAt)),
         el('td', {}, el('div', { class: 'actions' }, [
-          el('button', {
-            class: 'btn small ghost',
-            onclick: () => showCardDevices(card.code),
-          }, '设备'),
           el('button', {
             class: 'btn small ghost',
             onclick: async () => {
@@ -569,6 +500,163 @@
             class: 'btn small ghost',
             disabled: data.page >= data.pagecount ? 'disabled' : null,
             onclick: () => { cardPage = Math.min(data.pagecount, data.page + 1); renderCardsTable(host); },
+          }, '下一页'),
+        ]));
+      }
+    } catch (error) {
+      if (error.status === 401) { showLogin(); return; }
+      host.appendChild(el('div', { class: 'empty' }, `加载失败：${error.message}`));
+    }
+  }
+
+  // ---- 账号 ----
+  let accountQuery = '';
+  let accountPage = 1;
+
+  function accountCreateForm() {
+    const form = el('form', { class: 'panel-card' }, [
+      el('h3', {}, '直接创建账号'),
+      el('p', { class: 'desc' }, '用户也可在前台用激活码自行注册；此处适合为老用户或内部账号直接开通。'),
+      el('div', { class: 'row' }, [
+        el('div', { class: 'field' }, [el('label', {}, '用户名'), el('input', { id: 'acctName', placeholder: '3-20 位字母、数字或下划线' })]),
+        el('div', { class: 'field' }, [el('label', {}, '初始密码'), el('input', { id: 'acctPassword', type: 'password', placeholder: '至少 6 位', autocomplete: 'new-password' })]),
+        el('div', { class: 'field' }, [el('label', {}, '有效天数（0=永久，留空=未激活）'), el('input', { id: 'acctDays', type: 'number', min: '0', max: '3650', value: '30' })]),
+        el('div', { class: 'field grow' }, [el('label', {}, '备注'), el('input', { id: 'acctNote', placeholder: '可选' })]),
+      ]),
+      el('div', { class: 'actions' }, [el('button', { class: 'btn', type: 'submit' }, '创建账号')]),
+    ]);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const daysValue = document.getElementById('acctDays').value;
+      try {
+        await api('/api/admin/accounts', {
+          method: 'POST',
+          body: {
+            username: document.getElementById('acctName').value.trim(),
+            password: document.getElementById('acctPassword').value,
+            days: daysValue === '' ? null : Math.max(0, Math.trunc(Number(daysValue))),
+            note: document.getElementById('acctNote').value.trim(),
+          },
+        });
+        toast('账号已创建');
+        renderTab('accounts');
+      } catch (error) { toast(error.message, 'err'); }
+    });
+    return form;
+  }
+
+  function accountFilterBar() {
+    const search = el('input', {
+      placeholder: '搜索用户名或备注…',
+      value: accountQuery,
+      onkeydown: (event) => { if (event.key === 'Enter') { accountQuery = event.target.value.trim(); accountPage = 1; renderTab('accounts'); } },
+    });
+    return el('div', { class: 'toolbar' }, [
+      el('div', { class: 'field grow' }, [el('label', {}, '搜索'), search]),
+      el('button', { class: 'btn small ghost', onclick: () => { accountQuery = search.value.trim(); accountPage = 1; renderTab('accounts'); } }, '查询'),
+      el('a', { class: 'btn small ghost', href: '/api/admin/accounts/export', target: '_blank', rel: 'noopener' }, '导出 CSV'),
+    ]);
+  }
+
+  async function renderAccounts() {
+    setHead('账号', '注册用户、有效期与续期管理');
+    panel.appendChild(accountCreateForm());
+    panel.appendChild(accountFilterBar());
+    const host = el('div', { class: 'panel-card' });
+    panel.appendChild(host);
+    await renderAccountsTable(host);
+  }
+
+  async function renderAccountsTable(host) {
+    clear(host);
+    const params = new URLSearchParams();
+    if (accountQuery) params.set('q', accountQuery);
+    params.set('page', String(accountPage));
+    try {
+      const { data } = await api(`/api/admin/accounts?${params.toString()}`);
+      const rows = data.list.map((account) => {
+        const expires = account.permanent ? '永久' : account.expiresAt ? fmtTime(account.expiresAt) : '未激活';
+        const state = account.status === 'disabled'
+          ? { text: '已停用', cls: 'disabled' }
+          : account.permanent
+            ? { text: '永久', cls: 'on' }
+            : account.expiresAt && account.expiresAt > Date.now()
+              ? { text: `剩 ${account.daysLeft} 天`, cls: 'on' }
+              : { text: '已过期', cls: 'used' };
+        return el('tr', {}, [
+          el('td', {}, el('span', { class: 'code' }, account.username)),
+          el('td', {}, el('span', { class: `badge ${state.cls}` }, state.text)),
+          el('td', {}, expires),
+          el('td', {}, account.note || '—'),
+          el('td', {}, fmtTime(account.createdAt)),
+          el('td', {}, el('div', { class: 'actions' }, [
+            el('button', {
+              class: 'btn small ghost',
+              onclick: async () => {
+                const value = prompt(`为 ${account.username} 续期天数（0 = 永久）`, '30');
+                if (value == null) return;
+                try {
+                  await api(`/api/admin/accounts/${account.id}`, { method: 'PATCH', body: { days: Math.max(0, Math.trunc(Number(value) || 0)) } });
+                  toast('已续期');
+                  renderAccountsTable(host);
+                } catch (error) { toast(error.message, 'err'); }
+              },
+            }, '续期'),
+            el('button', {
+              class: 'btn small ghost',
+              onclick: async () => {
+                const value = prompt(`重置 ${account.username} 的密码（至少 6 位）`);
+                if (!value) return;
+                try {
+                  await api(`/api/admin/accounts/${account.id}`, { method: 'PATCH', body: { password: value } });
+                  toast('密码已重置，该账号需重新登录');
+                } catch (error) { toast(error.message, 'err'); }
+              },
+            }, '重置密码'),
+            el('button', {
+              class: 'btn small ghost',
+              onclick: async () => {
+                const next = account.status === 'disabled' ? 'active' : 'disabled';
+                try {
+                  await api(`/api/admin/accounts/${account.id}`, { method: 'PATCH', body: { status: next } });
+                  toast(next === 'disabled' ? '已停用' : '已恢复');
+                  renderAccountsTable(host);
+                } catch (error) { toast(error.message, 'err'); }
+              },
+            }, account.status === 'disabled' ? '恢复' : '停用'),
+            el('button', {
+              class: 'btn small danger',
+              onclick: async () => {
+                if (!confirm(`确定删除账号 ${account.username}？该账号全部令牌将失效。`)) return;
+                try {
+                  await api(`/api/admin/accounts/${account.id}`, { method: 'DELETE' });
+                  toast('已删除');
+                  renderAccountsTable(host);
+                } catch (error) { toast(error.message, 'err'); }
+              },
+            }, '删除'),
+          ])),
+        ]);
+      });
+      host.appendChild(el('h3', {}, `账号列表（${data.total}）`));
+      host.appendChild(data.list.length
+        ? el('div', { class: 'table-wrap' }, el('table', { class: 'data' }, [
+            el('thead', {}, el('tr', {}, ['用户名', '状态', '有效期', '备注', '创建时间', '操作'].map((h) => el('th', {}, h)))),
+            el('tbody', {}, rows),
+          ]))
+        : el('div', { class: 'empty' }, '暂无账号'));
+      if (data.pagecount > 1) {
+        host.appendChild(el('div', { class: 'actions', style: 'margin-top:14px' }, [
+          el('button', {
+            class: 'btn small ghost',
+            disabled: data.page <= 1 ? 'disabled' : null,
+            onclick: () => { accountPage = Math.max(1, data.page - 1); renderAccountsTable(host); },
+          }, '上一页'),
+          el('span', { class: 'muted', style: 'align-self:center' }, `${data.page} / ${data.pagecount}`),
+          el('button', {
+            class: 'btn small ghost',
+            disabled: data.page >= data.pagecount ? 'disabled' : null,
+            onclick: () => { accountPage = Math.min(data.pagecount, data.page + 1); renderAccountsTable(host); },
           }, '下一页'),
         ]));
       }
@@ -1024,7 +1112,7 @@
 
   // ---- 站点设置与授权 ----
   async function renderSettings() {
-    setHead('站点与授权', '站点文案、广告开关与管理员密码');
+    setHead('站点与账号', '站点文案、广告开关与管理员密码');
     const { data } = await api('/api/admin/settings');
 
     const settingsForm = el('form', { class: 'panel-card' }, [

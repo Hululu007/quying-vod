@@ -114,6 +114,46 @@ function assessCard(row, nowMs) {
 function tokenHash(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
+
+const ACCOUNT_STATUS = new Set(['active', 'disabled']);
+const USERNAME_RE = /^[A-Za-z0-9_]{3,20}$/;
+const AUTH_TOKEN_TTL_MS = Math.max(1, Number(process.env.AUTH_TOKEN_TTL_DAYS) || 180) * 86400000;
+
+function accountView(row) {
+  if (!row) return null;
+  const permanent = Number(row.permanent) === 1;
+  const expiresAt = row.expires_at == null ? null : Number(row.expires_at);
+  return {
+    id: row.id,
+    username: row.username,
+    status: row.status,
+    permanent,
+    expiresAt,
+    daysLeft: permanent ? null : expiresAt == null ? 0 : Math.max(0, Math.ceil((expiresAt - now()) / DAY_MS)),
+    note: row.note,
+    createdAt: row.created_at,
+    lastLoginAt: row.last_login_at || null,
+  };
+}
+
+function accountUsable(row, nowMs = now()) {
+  if (!row) return false;
+  if (row.status !== 'active') return false;
+  if (Number(row.permanent) === 1) return true;
+  return row.expires_at != null && Number(row.expires_at) > nowMs;
+}
+
+function assertCredentials(username, password) {
+  if (!USERNAME_RE.test(String(username || ''))) throw new Error('用户名需为 3-20 位字母、数字或下划线');
+  const length = String(password == null ? '' : password).length;
+  if (length < 6 || length > 72) throw new Error('密码需为 6-72 位');
+}
+
+function cardTerm(days, baseMs) {
+  const n = Number(days);
+  if (!n) return { permanent: 1, expiresAt: null };
+  return { permanent: 0, expiresAt: baseMs + n * DAY_MS };
+}
 function isHttpUrl(value) {
   try {
     const parsed = new URL(value);
@@ -172,6 +212,29 @@ const SCHEMA = [
      created_at BIGINT NOT NULL
    )`,
   'CREATE INDEX IF NOT EXISTS idx_card_status ON card_keys (status, id)',
+  `CREATE TABLE IF NOT EXISTS accounts (
+     id BIGSERIAL PRIMARY KEY,
+     username VARCHAR(64) NOT NULL,
+     username_key VARCHAR(64) NOT NULL UNIQUE,
+     password_hash TEXT NOT NULL,
+     status VARCHAR(16) NOT NULL DEFAULT 'active',
+     permanent SMALLINT NOT NULL DEFAULT 0,
+     expires_at BIGINT NULL,
+     note VARCHAR(120) NOT NULL DEFAULT '',
+     created_at BIGINT NOT NULL,
+     last_login_at BIGINT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS account_tokens (
+     token VARCHAR(64) PRIMARY KEY,
+     account_id BIGINT NOT NULL,
+     created_at BIGINT NOT NULL,
+     expires_at BIGINT NOT NULL,
+     ua VARCHAR(200) NOT NULL DEFAULT '',
+     ip VARCHAR(64) NOT NULL DEFAULT ''
+   )`,
+  'CREATE INDEX IF NOT EXISTS idx_account_tokens_account ON account_tokens (account_id)',
+  'ALTER TABLE card_keys ADD COLUMN IF NOT EXISTS account_id BIGINT NULL',
+  'CREATE INDEX IF NOT EXISTS idx_card_account ON card_keys (account_id)',
   `CREATE TABLE IF NOT EXISTS card_devices (
      code VARCHAR(64) NOT NULL,
      device_id VARCHAR(64) NOT NULL,
@@ -881,86 +944,241 @@ export class PgAdminStore {
     return assessCard(rows[0], now());
   }
 
-  // 强制授权校验：未核销则原子核销（status→used、写 used_at），已核销则检查有效期。
-  // 并发安全：仅在仍为 unused 时更新，命中 0 行说明被抢先核销，重读后按有效期判定。
-  // 传入 device 时再叠加设备数限制：一卡最多 maxDevices 台活跃设备，idleMs 未活跃自动释放。
-  async authorizeCard(code, device, limits) {
-    const v = await this._authorizeKey(code);
-    if (!v.valid || !device || !device.id) return v;
-    const bind = await this._bindDevice(str(code, 40).toUpperCase(), device, limits);
-    return bind.valid ? v : bind;
-  }
-
-  async _authorizeKey(code) {
-    const key = str(code, 40).toUpperCase();
-    if (!key) return { valid: false, reason: '缺少授权卡密' };
+  // 旧版 ?code= 过渡鉴权：卡密存在、未停用、且（未核销或未绑定账号）视为有效。
+  async _legacyCardValid(code) {
+    const key = str(code, 64).toUpperCase();
+    if (!key) return false;
     const rows = await this._q('SELECT * FROM card_keys WHERE code = $1', [key]);
-    const v = assessCard(rows[0], now());
-    if (!v.valid) return v;
-    if (v.fresh) {
-      const nowMs = now();
-      const res = await this.pool.query(
-        "UPDATE card_keys SET status='used', used_at=$1 WHERE code=$2 AND status='unused'",
-        [nowMs, key],
-      );
-      if (res.rowCount > 0) {
-        return { valid: true, days: v.days, expiresAt: v.days ? nowMs + v.days * DAY_MS : null, fresh: true };
-      }
-      const rows2 = await this._q('SELECT * FROM card_keys WHERE code = $1', [key]);
-      return assessCard(rows2[0], now());
-    }
-    return v;
+    const row = rows[0];
+    if (!row || row.status === 'disabled') return false;
+    if (row.status === 'used' && row.account_id != null) return false;
+    const exp = cardExpiry(row);
+    return exp == null || exp > now();
   }
 
-  // 设备绑定：已绑定刷新心跳（60 秒写库节流）；新设备在活跃名额内原子占用，
-  // 超出返回 deviceLimit。长期未活跃设备先清理释放名额。
-  async _bindDevice(key, device, { maxDevices = 2, idleMs = 15 * DAY_MS } = {}) {
+  // ---- 账号 ----
+  async registerAccount({ username, password, code, ua, ip } = {}) {
+    const name = str(username, 64);
+    assertCredentials(name, password);
+    const key = name.toLowerCase();
+    const keyCode = str(code, 64).toUpperCase();
+    if (!keyCode) throw new Error('请输入激活码');
+    const exists = await this._q('SELECT 1 AS x FROM accounts WHERE username_key = $1', [key]);
+    if (exists[0]) throw new Error('用户名已存在');
     const nowMs = now();
-    const id = str(device.id, 64);
-    if (!id) return { valid: true };
-    const ua = str(device.ua || '', 200);
-    const ip = str(device.ip || '', 64);
-    const activeSince = nowMs - idleMs;
-    const existing = await this._q('SELECT last_seen FROM card_devices WHERE code=$1 AND device_id=$2', [key, id]);
-    if (existing[0]) {
-      if (nowMs - Number(existing[0].last_seen) > 60000) {
-        await this.pool.query('UPDATE card_devices SET last_seen=$1, ua=$2, ip=$3 WHERE code=$4 AND device_id=$5', [nowMs, ua, ip, key, id]);
+    const client = await this.pool.connect();
+    let accountId = 0;
+    try {
+      await client.query('BEGIN');
+      const cards = await client.query('SELECT * FROM card_keys WHERE code = $1 FOR UPDATE', [keyCode]);
+      const card = cards.rows[0];
+      if (!card) throw new Error('激活码不存在');
+      if (card.status === 'disabled') throw new Error('激活码已停用');
+      if (card.status === 'used' && card.account_id != null) throw new Error('激活码已被使用');
+      const inserted = await client.query(
+        `INSERT INTO accounts (username, username_key, password_hash, status, permanent, expires_at, note, created_at)
+         VALUES ($1, $2, $3, 'active', 0, NULL, '', $4) RETURNING id`,
+        [name, key, hashPassword(password), nowMs],
+      );
+      accountId = Number(inserted.rows[0].id);
+      const consumed = await client.query(
+        `UPDATE card_keys SET status='used', used_at=$1, account_id=$2
+         WHERE code=$3 AND (status='unused' OR (status='used' AND account_id IS NULL))`,
+        [nowMs, accountId, keyCode],
+      );
+      if (!consumed.rowCount) throw new Error('激活码已被使用');
+      const term = cardTerm(card.days, nowMs);
+      await client.query('UPDATE accounts SET permanent=$1, expires_at=$2 WHERE id=$3', [term.permanent, term.expiresAt, accountId]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (/duplicate key|unique/i.test(String((error && error.message) || ''))) throw new Error('用户名已存在');
+      throw error;
+    } finally {
+      client.release();
+    }
+    const token = await this._issueToken(accountId, { ua, ip });
+    return { account: await this.getAccount(accountId), token };
+  }
+
+  async loginAccount(username, password, { ua, ip } = {}) {
+    const key = str(username, 64).toLowerCase();
+    if (!key) throw new Error('请输入用户名');
+    const rows = await this._q('SELECT * FROM accounts WHERE username_key = $1', [key]);
+    const row = rows[0];
+    if (!row || !verifyPassword(password, row.password_hash)) throw new Error('用户名或密码错误');
+    if (row.status === 'disabled') throw new Error('账号已停用');
+    if (!accountUsable(row)) throw new Error('账号未激活或已过期，请使用激活码续期');
+    await this.pool.query('UPDATE accounts SET last_login_at=$1 WHERE id=$2', [now(), row.id]);
+    const token = await this._issueToken(row.id, { ua, ip });
+    return { account: await this.getAccount(row.id), token };
+  }
+
+  async renewAccount(accountId, code) {
+    const id = Number(accountId);
+    const keyCode = str(code, 64).toUpperCase();
+    if (!keyCode) throw new Error('请输入激活码');
+    const nowMs = now();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const accounts = await client.query('SELECT * FROM accounts WHERE id = $1 FOR UPDATE', [id]);
+      const account = accounts.rows[0];
+      if (!account) throw new Error('账号不存在');
+      if (account.status !== 'active') throw new Error('账号已停用');
+      const cards = await client.query('SELECT * FROM card_keys WHERE code = $1 FOR UPDATE', [keyCode]);
+      const card = cards.rows[0];
+      if (!card) throw new Error('激活码不存在');
+      if (card.status === 'disabled') throw new Error('激活码已停用');
+      if (card.status === 'used' && card.account_id != null) throw new Error('激活码已被使用');
+      const consumed = await client.query(
+        `UPDATE card_keys SET status='used', used_at=$1, account_id=$2
+         WHERE code=$3 AND (status='unused' OR (status='used' AND account_id IS NULL))`,
+        [nowMs, id, keyCode],
+      );
+      if (!consumed.rowCount) throw new Error('激活码已被使用');
+      if (!Number(card.days)) {
+        await client.query('UPDATE accounts SET permanent=1, expires_at=NULL WHERE id=$1', [id]);
+      } else if (Number(account.permanent) !== 1) {
+        const base = Math.max(nowMs, Number(account.expires_at) || 0);
+        await client.query('UPDATE accounts SET expires_at=$1 WHERE id=$2', [base + Number(card.days) * DAY_MS, id]);
       }
-      return { valid: true };
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
     }
-    await this.pool.query('DELETE FROM card_devices WHERE code=$1 AND last_seen < $2', [key, activeSince]);
-    // 显式 CAST：INSERT...SELECT 中同一参数在 SELECT 列表与子查询里会被推断成
-    // text/varchar 两种类型，不报 cast 会触发 PG 42P08 inconsistent_types。
-    const info = await this.pool.query(
-      `INSERT INTO card_devices (code, device_id, first_seen, last_seen, ua, ip)
-       SELECT $1::varchar, $2::varchar, $3::bigint, $4::bigint, $5::varchar, $6::varchar
-       WHERE (SELECT count(*) FROM card_devices WHERE code=$1::varchar AND last_seen >= $7::bigint) < $8::int
-       ON CONFLICT (code, device_id) DO NOTHING`,
-      [key, id, nowMs, nowMs, ua, ip, activeSince, maxDevices],
+    return this.getAccount(id);
+  }
+
+  async _issueToken(accountId, { ua, ip } = {}) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const created = now();
+    await this.pool.query(
+      'INSERT INTO account_tokens (token, account_id, created_at, expires_at, ua, ip) VALUES ($1, $2, $3, $4, $5, $6)',
+      [tokenHash(token), Number(accountId), created, created + AUTH_TOKEN_TTL_MS, str(ua, 200), str(ip, 64)],
     );
-    if (info.rowCount > 0) return { valid: true };
-    // 并发下另一请求可能刚插入同一设备
-    const raced = await this._q('SELECT 1 AS x FROM card_devices WHERE code=$1 AND device_id=$2', [key, id]);
-    if (raced[0]) return { valid: true };
-    return { valid: false, reason: `设备数超限：每张卡密最多 ${maxDevices} 台设备，请联系站长解绑或等待闲置设备自动释放`, deviceLimit: true };
+    await this.pool.query('DELETE FROM account_tokens WHERE expires_at < $1', [created]);
+    return token;
   }
 
-  async listCardDevices(code) {
-    return this._q('SELECT device_id, first_seen, last_seen, ua, ip FROM card_devices WHERE code=$1 ORDER BY last_seen DESC', [str(code, 40).toUpperCase()]);
+  async accountFromToken(token) {
+    if (!token) return null;
+    const rows = await this._q(
+      `SELECT a.* FROM account_tokens t JOIN accounts a ON a.id = t.account_id
+       WHERE t.token = $1 AND t.expires_at > $2`,
+      [tokenHash(token), now()],
+    );
+    return accountUsable(rows[0]) ? accountView(rows[0]) : null;
   }
 
-  async unbindCardDevice(code, deviceId, legacyOnly = false) {
-    const key = str(code, 40).toUpperCase();
-    if (legacyOnly) {
-      await this.pool.query("DELETE FROM card_devices WHERE code=$1 AND device_id LIKE 'auto-%'", [key]);
-      return true;
+  async destroyAuthToken(token) {
+    if (!token) return false;
+    const result = await this.pool.query('DELETE FROM account_tokens WHERE token = $1', [tokenHash(token)]);
+    return result.rowCount > 0;
+  }
+
+  async getAccount(id) {
+    const rows = await this._q('SELECT * FROM accounts WHERE id = $1', [Number(id)]);
+    return accountView(rows[0]);
+  }
+
+  async listAccounts({ q, page = 1, pageSize = 20 } = {}) {
+    const where = [];
+    const params = [];
+    const keyword = str(q, 40);
+    if (keyword) {
+      params.push(`%${keyword.toLowerCase()}%`);
+      params.push(`%${keyword}%`);
+      where.push('(username_key LIKE $1 OR note LIKE $2)');
     }
-    if (deviceId) {
-      const res = await this.pool.query('DELETE FROM card_devices WHERE code=$1 AND device_id=$2', [key, str(deviceId, 64)]);
-      return res.rowCount > 0;
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const size = Math.max(1, Math.min(100, Math.trunc(Number(pageSize) || 20)));
+    const current = Math.max(1, Math.trunc(Number(page) || 1));
+    const countRows = await this._q(`SELECT count(*) AS n FROM accounts ${clause}`, params);
+    const total = Number(countRows[0].n);
+    const rows = await this._q(
+      `SELECT * FROM accounts ${clause} ORDER BY id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, size, (current - 1) * size],
+    );
+    return {
+      total,
+      page: current,
+      pagecount: Math.max(1, Math.ceil(total / size)),
+      list: rows.map(accountView),
+    };
+  }
+
+  async createAccount({ username, password, days, note } = {}) {
+    const name = str(username, 64);
+    assertCredentials(name, password);
+    const key = name.toLowerCase();
+    const exists = await this._q('SELECT 1 AS x FROM accounts WHERE username_key = $1', [key]);
+    if (exists[0]) throw new Error('用户名已存在');
+    const hasDays = days !== undefined && days !== null && days !== '';
+    const n = hasDays ? Math.max(0, Math.min(3650, Math.trunc(Number(days)))) : null;
+    const permanent = n === 0 ? 1 : 0;
+    const expiresAt = n == null || n === 0 ? null : now() + n * DAY_MS;
+    const inserted = await this.pool.query(
+      `INSERT INTO accounts (username, username_key, password_hash, status, permanent, expires_at, note, created_at)
+       VALUES ($1, $2, $3, 'active', $4, $5, $6, $7) RETURNING id`,
+      [name, key, hashPassword(password), permanent, expiresAt, str(note, 120), now()],
+    );
+    return this.getAccount(inserted.rows[0].id);
+  }
+
+  async updateAccount(id, patch = {}) {
+    const accountId = Number(id);
+    const rows = await this._q('SELECT * FROM accounts WHERE id = $1', [accountId]);
+    const account = rows[0];
+    if (!account) throw new Error('账号不存在');
+    if (patch.status !== undefined) {
+      if (!ACCOUNT_STATUS.has(patch.status)) throw new Error('非法状态');
+      await this.pool.query('UPDATE accounts SET status=$1 WHERE id=$2', [patch.status, accountId]);
     }
-    await this.pool.query('DELETE FROM card_devices WHERE code=$1', [key]);
-    return true;
+    if (patch.note !== undefined) {
+      await this.pool.query('UPDATE accounts SET note=$1 WHERE id=$2', [str(patch.note, 120), accountId]);
+    }
+    if (patch.password !== undefined && String(patch.password) !== '') {
+      assertCredentials(account.username, patch.password);
+      await this.pool.query('UPDATE accounts SET password_hash=$1 WHERE id=$2', [hashPassword(patch.password), accountId]);
+      await this.pool.query('DELETE FROM account_tokens WHERE account_id=$1', [accountId]);
+    }
+    if (patch.days !== undefined && patch.days !== null && patch.days !== '') {
+      const n = Math.max(0, Math.min(3650, Math.trunc(Number(patch.days))));
+      if (!n) {
+        await this.pool.query('UPDATE accounts SET permanent=1, expires_at=NULL WHERE id=$1', [accountId]);
+      } else if (Number(account.permanent) !== 1) {
+        const base = Math.max(now(), Number(account.expires_at) || 0);
+        await this.pool.query('UPDATE accounts SET permanent=0, expires_at=$1 WHERE id=$2', [base + n * DAY_MS, accountId]);
+      }
+    }
+    return this.getAccount(accountId);
+  }
+
+  async deleteAccount(id) {
+    const accountId = Number(id);
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM account_tokens WHERE account_id=$1', [accountId]);
+      await client.query('UPDATE card_keys SET account_id=NULL WHERE account_id=$1', [accountId]);
+      const result = await client.query('DELETE FROM accounts WHERE id=$1', [accountId]);
+      await client.query('COMMIT');
+      return result.rowCount > 0;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async exportAccounts() {
+    const rows = await this._q('SELECT * FROM accounts ORDER BY id DESC');
+    return rows.map(accountView);
   }
 
   async overview() {
@@ -970,16 +1188,25 @@ export class PgAdminStore {
     const cardStats = await this._q('SELECT status, count(*) AS n FROM card_keys GROUP BY status');
     const cards = { unused: 0, used: 0, disabled: 0 };
     for (const row of cardStats) if (row.status in cards) cards[row.status] = row.n;
-    const [vods, queries, ads, carousel, navAds] = await Promise.all([
+    const [vods, queries, ads, carousel, navAds, accountsTotal, accountsDisabled, accountsActive] = await Promise.all([
       count('SELECT count(*) AS n FROM vods'),
       count('SELECT count(*) AS n FROM queries'),
       count('SELECT count(*) AS n FROM ads'),
       count("SELECT count(*) AS n FROM ads WHERE slot = 'carousel' AND enabled = 1"),
       count("SELECT count(*) AS n FROM ads WHERE slot = 'nav' AND enabled = 1"),
+      count('SELECT count(*) AS n FROM accounts'),
+      count("SELECT count(*) AS n FROM accounts WHERE status = 'disabled'"),
+      count(`SELECT count(*) AS n FROM accounts WHERE status = 'active' AND (permanent = 1 OR (expires_at IS NOT NULL AND expires_at > ${now()}))`),
     ]);
     return {
       vods, queries, ads, carousel, navAds, cards,
       cardsTotal: cards.unused + cards.used + cards.disabled,
+      accounts: {
+        total: accountsTotal,
+        active: accountsActive,
+        expired: Math.max(0, accountsTotal - accountsActive - accountsDisabled),
+        disabled: accountsDisabled,
+      },
     };
   }
 }

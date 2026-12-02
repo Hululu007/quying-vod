@@ -87,55 +87,58 @@
   }
   const clear = (n) => { while (n.firstChild) n.removeChild(n.firstChild); };
 
-  // ---- 授权卡密：本地存储 + 所有本站 API 请求自动透传 ----
-  const CARD_KEY = 'qy_card_code';
-  // 前台仅作展示：配置地址与 JSON 预览里的卡密统一替换为「授权卡密」占位，
-  // 复制/请求仍使用完整卡密，不影响功能。
-  function cardPlaceholderText(text) {
-    const c = cardCode();
-    if (!c) return String(text);
-    return String(text).split(encodeURIComponent(c)).join('授权卡密').split(c).join('授权卡密');
+  // ---- 账号：HttpOnly Cookie 会话 + 登录/注册弹窗 ----
+  let auth = null;
+
+  // 展示时把 token 替换为「授权令牌」，复制/请求仍使用真实值。
+  function authPlaceholderText(text) {
+    if (!auth || !auth.token) return String(text);
+    return String(text).split(encodeURIComponent(auth.token)).join('授权令牌').split(auth.token).join('授权令牌');
   }
-  const DEVICE_KEY = 'qy_device_id';
-  function cardCode() {
-    try { return (localStorage.getItem(CARD_KEY) || '').trim(); } catch { return ''; }
-  }
-  // 设备标识：首次访问生成并持久化；cookie 兜底让浏览器原生请求（视频、直接打开
-  // 播放地址）也能携带，配合服务端一卡多机限制。
-  function deviceId() {
-    let id = '';
-    try { id = (localStorage.getItem(DEVICE_KEY) || '').trim(); } catch {}
-    if (!id) {
-      id = 'd' + (window.crypto && crypto.randomUUID
-        ? crypto.randomUUID().replace(/-/g, '')
-        : String(Math.random()).slice(2) + Date.now().toString(36));
-      try { localStorage.setItem(DEVICE_KEY, id); } catch {}
-    }
-    try { document.cookie = `qy_did=${id}; max-age=31536000; path=/; samesite=lax`; } catch {}
-    return id;
-  }
-  function withCode(path) {
-    const c = cardCode();
-    if (!c || !/^\//.test(path)) return path;
+
+  function authLink(path) {
+    if (!auth || !auth.token || !/^\//.test(path)) return path;
     const sep = path.includes('?') ? '&' : '?';
-    return `${path}${sep}code=${encodeURIComponent(c)}&did=${deviceId()}`;
+    return `${path}${sep}token=${encodeURIComponent(auth.token)}`;
   }
+
+  async function refreshAuth() {
+    try {
+      const res = await fetch('/api/auth/me', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      if (!res.ok) { auth = null; return null; }
+      const data = await res.json();
+      auth = data && data.ok && data.account ? { ...data.account, token: data.token } : null;
+      return auth;
+    } catch {
+      auth = null;
+      return null;
+    }
+  }
+
+  function updateAuthButton() {
+    const btn = document.getElementById('authBtn');
+    if (!btn) return;
+    btn.textContent = auth ? auth.username : '登录';
+    btn.classList.toggle('authed', Boolean(auth));
+  }
+
   async function api(path, opts = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), opts.timeout || 30000);
     try {
-      const res = await fetch(withCode(path), {
-      method: opts.method || 'GET',
-      headers: { Accept: 'application/json', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
-      signal: controller.signal,
-    });
+      const res = await fetch(path, {
+        method: opts.method || 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+        signal: controller.signal,
+      });
       const text = await res.text();
       let data = null;
       try { data = JSON.parse(text); } catch { /* non-json */ }
-      // 授权模式下前台不提供卡密输入入口：未授权时直接提示使用授权链接。
       if (res.status === 401) {
-        throw new Error('本站需要授权访问：请使用带 ?code= 的授权链接打开，或联系管理员获取卡密');
+        openAuthModal('login');
+        throw new Error('请先登录账号');
       }
       if (!res.ok || (data && data.ok === false)) {
         const msg = (data && data.error) || (data && data.msg) || `HTTP ${res.status}`;
@@ -853,6 +856,140 @@
   }
 
   function closeModal() { modal.classList.add('hidden'); }
+
+  // ---- 登录 / 注册 / 账号面板 ----
+  function authField(label, input) {
+    return el('label', { class: 'auth-field' }, [el('span', {}, label), input]);
+  }
+
+  function openAuthModal(mode = 'login') {
+    modal.classList.remove('hidden');
+    let tab = mode === 'register' ? 'register' : 'login';
+    const err = el('p', { class: 'auth-error' });
+
+    const build = () => {
+      clear(modalCard);
+      const tabs = el('div', { class: 'auth-tabs' }, [
+        el('button', { type: 'button', class: `auth-tab${tab === 'login' ? ' active' : ''}`, onclick: () => { tab = 'login'; build(); } }, '登录'),
+        el('button', { type: 'button', class: `auth-tab${tab === 'register' ? ' active' : ''}`, onclick: () => { tab = 'register'; build(); } }, '注册 / 激活'),
+      ]);
+      const username = el('input', { autocomplete: 'username', placeholder: '3-20 位字母、数字或下划线', maxlength: '20' });
+      const password = el('input', {
+        type: 'password',
+        autocomplete: tab === 'login' ? 'current-password' : 'new-password',
+        placeholder: '至少 6 位',
+        maxlength: '72',
+      });
+      const children = [el('h3', { class: 'auth-title' }, '趣影账号'), tabs, authField('用户名', username), authField('密码', password)];
+      let confirm = null;
+      let code = null;
+      if (tab === 'register') {
+        confirm = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '再次输入密码', maxlength: '72' });
+        code = el('input', { placeholder: 'QY-XXXX-XXXX-XXXX（激活码）', maxlength: '64' });
+        children.push(authField('确认密码', confirm), authField('激活码', code));
+        children.push(el('p', { class: 'auth-hint' }, '激活码由站长提供；有效期按激活码天数计算，0 天为永久。'));
+      }
+      const submit = el('button', { class: 'btn auth-submit', type: 'submit' }, tab === 'login' ? '登录' : '注册并激活');
+      children.push(submit, err);
+      const form = el('form', { class: 'auth-form' }, children);
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        err.textContent = '';
+        submit.disabled = true;
+        try {
+          let data;
+          if (tab === 'register') {
+            if (!code.value.trim()) throw new Error('请输入激活码');
+            if (password.value !== confirm.value) throw new Error('两次输入的密码不一致');
+            data = await api('/api/auth/register', {
+              method: 'POST',
+              body: { username: username.value.trim(), password: password.value, code: code.value.trim() },
+            });
+          } else {
+            data = await api('/api/auth/login', {
+              method: 'POST',
+              body: { username: username.value.trim(), password: password.value },
+            });
+          }
+          auth = { ...data.account, token: data.token };
+          updateAuthButton();
+          closeModal();
+          if (state.view === 'tvbox') renderTvbox();
+          else if (state.view === 'home') renderHome();
+        } catch (error) {
+          err.textContent = error.message;
+        } finally {
+          submit.disabled = false;
+        }
+      });
+      modalCard.appendChild(el('button', { class: 'modal-close', type: 'button', 'aria-label': '关闭', onclick: closeModal }, '×'));
+      modalCard.appendChild(form);
+      setTimeout(() => username.focus(), 30);
+    };
+    build();
+  }
+
+  function openAccountModal() {
+    if (!auth) { openAuthModal('login'); return; }
+    modal.classList.remove('hidden');
+    clear(modalCard);
+    const statusText = auth.status === 'active' ? '正常' : '已停用';
+    const expiryText = auth.permanent
+      ? '永久有效'
+      : auth.expiresAt
+        ? `${new Date(auth.expiresAt).toLocaleString()}（剩 ${auth.daysLeft} 天）`
+        : '未激活';
+    const renew = el('input', { placeholder: '输入新激活码续期', maxlength: '64' });
+    const err = el('p', { class: 'auth-error' });
+    const cfgUrl = `${location.origin}/api/vod/tvbox?token=${encodeURIComponent(auth.token)}`;
+    modalCard.appendChild(el('button', { class: 'modal-close', type: 'button', 'aria-label': '关闭', onclick: closeModal }, '×'));
+    modalCard.appendChild(el('div', { class: 'auth-form' }, [
+      el('h3', { class: 'auth-title' }, `账号：${auth.username}`),
+      el('p', { class: 'auth-hint' }, `状态：${statusText} · 有效期：${expiryText}`),
+      authField('TVBox 配置地址', el('code', { class: 'auth-token' }, authPlaceholderText(cfgUrl))),
+      el('div', { class: 'actions' }, [
+        el('button', {
+          class: 'btn small',
+          type: 'button',
+          onclick: async () => {
+            try { await navigator.clipboard.writeText(cfgUrl); } catch { /* 忽略剪贴板失败 */ }
+          },
+        }, '复制配置地址'),
+      ]),
+      el('hr'),
+      authField('续期', renew),
+      err,
+      el('div', { class: 'actions' }, [
+        el('button', {
+          class: 'btn small',
+          type: 'button',
+          onclick: async () => {
+            err.textContent = '';
+            try {
+              const data = await api('/api/auth/renew', { method: 'POST', body: { code: renew.value.trim() } });
+              auth = { ...data.account, token: auth.token };
+              openAccountModal();
+              if (state.view === 'tvbox') renderTvbox();
+            } catch (error) {
+              err.textContent = error.message;
+            }
+          },
+        }, '续期'),
+        el('button', {
+          class: 'btn small ghost',
+          type: 'button',
+          onclick: async () => {
+            try { await api('/api/auth/logout', { method: 'POST', body: {} }); } catch { /* 忽略 */ }
+            auth = null;
+            updateAuthButton();
+            closeModal();
+            if (state.view === 'tvbox') renderTvbox();
+            if (state.view === 'home') renderHome();
+          },
+        }, '退出登录'),
+      ]),
+    ]));
+  }
   modal.addEventListener('click', (e) => { if (e.target.dataset.close !== undefined) closeModal(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
@@ -1436,7 +1573,7 @@
       el('div', { class: 'live-search-row' }, [
         search,
         el('button', { class: 'btn', onclick: () => { liveState.wd = search.value.trim(); liveState.pg = 1; loadLiveChannels(); } }, '搜索'),
-        el('a', { class: 'btn ghost', href: withCode('/live.m3u'), target: '_blank', rel: 'noopener' }, '合并 M3U'),
+        el('a', { class: 'btn ghost', href: authLink('/live.m3u'), target: '_blank', rel: 'noopener' }, '合并 M3U'),
       ]),
     ]));
     app.appendChild(el('div', { class: 'live-layout' }, [
@@ -1481,14 +1618,17 @@
     const panel = el('div', { class: 'panel' });
     app.appendChild(panel);
     panel.appendChild(el('h3', {}, '配置地址'));
-    // 非授权模式不携带卡密，避免配置地址里暴露卡密
-    const card = site.requireCard ? cardCode() : '';
-    if (site.requireCard && !card) {
-      panel.appendChild(el('div', { class: 'banner warn', style: 'margin-bottom:10px' }, '未检测到授权卡密：请通过带 ?code= 的授权链接打开本站，否则配置地址无法加载片库。'));
+    // 账号 token 注入配置地址
+    const token = auth ? auth.token : '';
+    if (site.requireCard && !token) {
+      panel.appendChild(el('div', { class: 'banner warn', style: 'margin-bottom:10px' }, [
+        '未登录：登录后即可获取带授权令牌的 TVBox 配置地址。',
+        el('button', { class: 'btn small', style: 'margin-left:10px', onclick: () => openAuthModal('login') }, '登录 / 注册'),
+      ]));
     }
     const row = el('div', { class: 'copy-row' });
-    const cfgUrl = `${location.origin}/api/vod/tvbox${card ? '?code=' + encodeURIComponent(card) : ''}`;
-    row.appendChild(el('code', {}, cardPlaceholderText(cfgUrl)));
+    const cfgUrl = `${location.origin}/api/vod/tvbox${token ? '?token=' + encodeURIComponent(token) : ''}`;
+    row.appendChild(el('code', {}, authPlaceholderText(cfgUrl)));
     const copyBtn = el('button', { class: 'btn', onclick: async () => {
       try { await navigator.clipboard.writeText(cfgUrl); copyBtn.textContent = '已复制 ✓'; setTimeout(() => copyBtn.textContent = '复制', 1500); }
       catch { copyBtn.textContent = '复制失败'; }
@@ -1509,9 +1649,13 @@
     panel.appendChild(el('h3', { style: 'margin-top:18px' }, 'tvbox.json 内容'));
     const pre = el('pre', { class: 'json' }, '加载中…');
     panel.appendChild(pre);
+    if (site.requireCard && !token) {
+      pre.textContent = '登录后显示配置内容。';
+      return;
+    }
     try {
       const data = await api('/api/vod/tvbox');
-      pre.textContent = cardPlaceholderText(JSON.stringify(data, null, 2));
+      pre.textContent = authPlaceholderText(JSON.stringify(data, null, 2));
     } catch (e) {
       pre.textContent = `加载失败：${e.message}`;
     }
@@ -1542,21 +1686,28 @@
       ['电视直播', [
         ['GET', '/api/live/groups', '直播分组、频道总数与采集源状态', '—'],
         ['GET', '/api/live/channels', '直播频道与多线路分页', 'group、wd、pg、size（1–100，默认 60）'],
-        ['GET', '/live.m3u', '合并后的直播清单（TVBox 用）', 'code（开启卡密授权时必填）'],
+        ['GET', '/live.m3u', '合并后的直播清单（TVBox 用）', 'token（开启账号授权时必填）'],
         ['GET', '/live-proxy.m3u8', '代理 HTTP 直播清单并改写分片地址（HTTPS 页面兜底）', 'url'],
         ['GET', '/live-seg', '代理直播分片', 'url'],
         ['GET', '/api/live/warm', '定时任务预热直播快照，返回 { ok, total, updatedAt }', '—'],
         ['POST', '/api/live/refresh', '强制重新采集直播（需后台会话 + 同源）', '—'],
       ]],
+      ['账号', [
+        ['POST', '/api/auth/register', '注册并激活账号，成功后写入 HttpOnly Cookie', 'username、password、code（激活码）'],
+        ['POST', '/api/auth/login', '账号登录', 'username、password'],
+        ['POST', '/api/auth/logout', '退出当前 token', '—'],
+        ['GET', '/api/auth/me', '当前账号与令牌', '—'],
+        ['POST', '/api/auth/renew', '使用激活码续期（需登录）', 'code'],
+      ]],
       ['站点与授权', [
         ['GET', '/api/health', '健康检查：存储后端、数据库探测与缓存 TTL', '—'],
-        ['GET', '/api/site', '站点配置：名称、公告、页脚、广告与卡密开关', '—'],
+        ['GET', '/api/site', '站点配置：名称、公告、页脚、广告与授权开关', '—'],
         ['GET', '/api/ads', '公开广告位', 'slot=carousel（默认）或 nav'],
-        ['GET', '/api/card/verify', '校验卡密（只查不核销）', 'code'],
+        ['GET', '/api/card/verify', '校验激活码（只查不核销）', 'code'],
       ]],
       ['TVBox / MacCMS 兼容', [
-        ['GET', '/api/vod/tvbox', 'TVBox 配置 JSON（正确端点是这里，不是 /tvbox.json）', 'code（开启卡密授权时必填）'],
-        ['GET', '/api.php/provide/vod', 'MacCMS 兼容入口，别名 /vod', 'ac=list|detail；t、pg、wd、ids、year'],
+        ['GET', '/api/vod/tvbox', 'TVBox 配置 JSON（正确端点是这里，不是 /tvbox.json）', 'token（开启账号授权时必填）'],
+        ['GET', '/api.php/provide/vod', 'MacCMS 兼容入口，别名 /vod', 'ac=list|detail；t、pg、wd、ids、year；token'],
       ]],
     ];
     const bodyRows = [];
@@ -1586,7 +1737,7 @@
     app.appendChild(el('div', { class: 'panel' }, [
       el('h3', {}, '调用约定'),
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
-        '授权：开启 REQUIRE_CARD 后，片库、播放、直播分组/频道/清单、TVBox 与 MacCMS 接口需携带卡密；读取顺序为 ?code= → X-Auth-Code 请求头 → qy_card Cookie，首次访问自动核销并开始计算有效期。'),
+        '授权：开启 REQUIRE_CARD 后，片库、播放、直播分组/频道/清单、TVBox 与 MacCMS 接口需携带账号令牌；读取顺序为 ?token= → X-Auth-Token 请求头 → Authorization: Bearer → qy_auth Cookie。卡密仅用于注册/续期激活，旧 ?code= 在迁移期仍可临时访问。'),
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
         '数据来自公开影视元数据接口，本站不存储影片文件。播放地址为短时有效的 m3u8，访问 /play.m3u8 时实时解析。'),
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
@@ -1609,7 +1760,7 @@
         'curl "<站点>/api/vod/detail?ids=<影片ID>"',
         'curl "<站点>/play.m3u8?id=<影片ID>&p=0"',
         'curl "<站点>/api/live/channels?group=卫视&size=20"',
-        'curl "<站点>/api/vod/tvbox?code=<卡密>"',
+        'curl "<站点>/api/vod/tvbox?token=<账号令牌>"',
       ].join('\n')),
     ]));
   }
@@ -1627,24 +1778,16 @@
     else if (v === 'docs') renderDocs();
   }
 
-  document.querySelectorAll('.nav-link').forEach((a) => {
+  document.querySelectorAll('.nav-link[data-view]').forEach((a) => {
     a.addEventListener('click', (e) => { e.preventDefault(); setView(a.dataset.view); });
   });
 
   // ---- boot ----
   async function boot() {
-    // URL 带 ?code= 时落地到本地，便于分享带授权的链接；
-    // 落地后立即从地址栏/浏览器历史中抹掉卡密，避免截屏与分享时泄露。
-    try {
-      const urlCode = bootParams.get('code');
-      if (urlCode) {
-        localStorage.setItem(CARD_KEY, urlCode.trim());
-        const clean = new URL(location.href);
-        clean.searchParams.delete('code');
-        history.replaceState(null, '', clean.toString());
-      }
-    } catch {}
-    deviceId();
+    await refreshAuth();
+    updateAuthButton();
+    const authBtn = document.getElementById('authBtn');
+    if (authBtn) authBtn.addEventListener('click', () => { if (auth) openAccountModal(); else openAuthModal('login'); });
     try {
       const conf = await api('/api/site');
       site = { ...site, ...conf };

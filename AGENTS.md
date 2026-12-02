@@ -13,7 +13,7 @@
 - `dyrs-vod-web/db-layer.mjs`：存储工厂 `initStores()`，优先级 postgres → sqlite；`DISABLE_DB=1` 可完全禁用
 - `dyrs-vod-web/pg-store.mjs`：PostgreSQL 存储（自动建表，异步接口）
 - `dyrs-vod-web/catalog-store.mjs`：本地 SQLite 影片、剧集元数据与查询快照；播放地址不入库
-- `dyrs-vod-web/admin-store.mjs`：本地 SQLite 站点设置、广告位、卡密与管理员会话
+- `dyrs-vod-web/admin-store.mjs`：本地 SQLite 站点设置、广告位、激活码、账号与管理员会话
 - `dyrs-vod-web/sqlite-compat.mjs`：`node:sqlite` 驱动封装（pragma/exec/prepare/transaction）
 - `dyrs-vod-web/public/`：前端静态页（`index.html`、`app.js`、`styles.css`、`admin.html`、`admin.js`、`admin.css`、`favicon.svg`）
 - `dyrs-vod-web/wrangler.jsonc`：Cloudflare Worker 入口与绑定（Static Assets、Hyperdrive、KV、Cron）
@@ -25,14 +25,16 @@
 - `/play.m3u8`、`/resolve`：同源播放链接（`?id=<id>&p=<sequence>`）与播放地址解析
 - `/api/vod/tvbox`：TVBox 配置，线上正确端点（不是 `/tvbox.json`）
 - `/api/site`、`/api/ads?slot=carousel|nav`：前台站点配置与广告位
-- `/api/card/verify?code=`：卡密有效性查询（不核销）；`REQUIRE_CARD=1` 时受保护接口由中间件调用 `authorizeCard` 核销并校验有效期，卡密读取顺序 `?code=` → `X-Auth-Code` 头 → `qy_card` cookie
+- `/api/auth/register|login|logout|renew`、`/api/auth/me`：账号注册/登录/登出/续期；网页用 HttpOnly Cookie `qy_auth`，TVBox 用 `?token=`、`X-Auth-Token` 或 `Authorization: Bearer`；鉴权顺序 `?token=` → `X-Auth-Token` → Bearer → `qy_auth` Cookie
+- `/api/card/verify?code=`：激活码有效性查询（只查不核销）；卡密仅用于注册/续期激活
 - `/api/health`：健康检查
 
 ## 后台
 - `/admin` 静态后台；接口前缀 `/api/admin/*`，Cookie 会话（`qy_admin`，HttpOnly，7 天）
-- 数据库为空时用 `ADMIN_PASSWORD`（缺省 `admin123`）初始化密码；登录后应立即在「站点与授权」修改
+- 数据库为空时用 `ADMIN_PASSWORD`（缺省 `admin123`）初始化密码；登录后应立即在「站点与账号」修改
 - 广告位：`carousel` 最多 5 条（首页轮播），`nav` 为顶部导航广告条；仅启用且站点广告开关打开时前台展示
-- 卡密：批量生成、状态筛选、停用/恢复、删除、导出 CSV；状态 `unused|used|disabled`。`REQUIRE_CARD=1` 开启强制授权：首次访问受保护接口自动核销（`unused→used`，写 `used_at`），有效期 = `used_at + days` 天；过期或停用即返回 401。`verifyCard` 只查不核销，`authorizeCard` 负责核销与并发安全（条件 UPDATE，仅在仍为 `unused` 时命中）
+- 激活码：批量生成、状态筛选、停用/恢复、删除、导出 CSV；状态 `unused|used|disabled`。注册时核销 `unused`（或已用但未绑定账号的存量卡）并写入 `card_keys.account_id`；`days=0` 为永久；账号到期/停用后 token 访问返回 401。旧 `?code=` 直连在 `LEGACY_CARD_AUTH=1`（默认）时仍可临时访问，已被账号认领的卡密失效
+- 账号：后台可创建、停用/恢复、续期、重置密码、删除、导出 CSV；有效期按 `permanent` / `expires_at` 计算，token 仅存 SHA-256
 - 站点设置：站点名、副标题、公告、页脚、轮播间隔、广告总开关；保存后前台即时生效
 - 后台修改类接口校验同源 Origin；未登录返回 401，前端自动回到登录页
 
@@ -57,7 +59,9 @@
 - `UPSTREAM_LIST_TTL_MS` / `UPSTREAM_DETAIL_TTL_MS`：列表/详情缓存与入库有效期，默认 3600000 / 43200000（60min / 12h）
 - `VOD_PAGE_SIZE`：前台/TVBox 列表每页条数，默认 40（10–100）
 - `ADMIN_PASSWORD`：数据库为空时的初始管理员密码，默认 `admin123`
-- `REQUIRE_CARD`：设为 `1` 开启卡密强制授权，片库列表/详情/搜索/TVBox 配置/播放解析均需携带有效卡密；默认关闭（公开访问）。开启后 TVBox 配置地址需带 `?code=XXX`，返回的 `api` 会自动透传卡密
+- `REQUIRE_CARD`：默认开启（`!== '0'`）。开启后片库列表/详情/搜索/TVBox 配置/播放解析/直播均需有效账号 token；关闭则公开访问
+- `LEGACY_CARD_AUTH`：默认 `1`，允许旧 `?code=` 卡密过渡访问；存量客户端全部换成 `?token=` 后可设 `0`
+- `AUTH_TOKEN_TTL_DAYS`：账号 token 有效期天数，默认 180
 - `PUBLIC_URL`：对外域名，用于生成 TVBox api 与播放链接；未设置时按请求 Host 推断
 - `LIVE_CACHE_TTL_MS`：直播快照内存+数据库有效期，默认 86400000（24h）；`LIVE_COLD_WAIT_MS`：冷启动首个请求同步等待采集的上限
 - `PORT`：本地监听端口，默认 8000（Worker 不使用）

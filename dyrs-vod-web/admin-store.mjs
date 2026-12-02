@@ -24,7 +24,10 @@ const AD_SLOTS = new Set(['carousel', 'nav']);
 const CAROUSEL_MAX = 5;
 const NAV_MAX = 5;
 const CARD_STATUS = new Set(['unused', 'used', 'disabled']);
+const ACCOUNT_STATUS = new Set(['active', 'disabled']);
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const USERNAME_RE = /^[A-Za-z0-9_]{3,20}$/;
+const AUTH_TOKEN_TTL_MS = Math.max(1, Number(process.env.AUTH_TOKEN_TTL_DAYS) || 180) * 86400000;
 
 function now() {
   return Date.now();
@@ -64,6 +67,44 @@ function assessCard(row, nowMs) {
 
 function tokenHash(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+// 账号视图：不返回 password_hash；daysLeft 为 null 表示永久。
+function accountView(row) {
+  if (!row) return null;
+  const permanent = Number(row.permanent) === 1;
+  const expiresAt = row.expires_at == null ? null : Number(row.expires_at);
+  return {
+    id: row.id,
+    username: row.username,
+    status: row.status,
+    permanent,
+    expiresAt,
+    daysLeft: permanent ? null : expiresAt == null ? 0 : Math.max(0, Math.ceil((expiresAt - now()) / DAY_MS)),
+    note: row.note,
+    createdAt: row.created_at,
+    lastLoginAt: row.last_login_at || null,
+  };
+}
+
+function accountUsable(row, nowMs = now()) {
+  if (!row) return false;
+  if (row.status !== 'active') return false;
+  if (Number(row.permanent) === 1) return true;
+  return row.expires_at != null && Number(row.expires_at) > nowMs;
+}
+
+function assertCredentials(username, password) {
+  if (!USERNAME_RE.test(String(username || ''))) throw new Error('用户名需为 3-20 位字母、数字或下划线');
+  const length = String(password == null ? '' : password).length;
+  if (length < 6 || length > 72) throw new Error('密码需为 6-72 位');
+}
+
+// 卡密天数换算账号有效期：0 天 = 永久。
+function cardTerm(days, baseMs) {
+  const n = Number(days);
+  if (!n) return { permanent: 1, expiresAt: null };
+  return { permanent: 0, expiresAt: baseMs + n * DAY_MS };
 }
 
 function isHttpUrl(value) {
@@ -106,6 +147,27 @@ export class AdminStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_card_status ON card_keys (status, id);
+      CREATE TABLE IF NOT EXISTS accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL,
+        username_key TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        permanent INTEGER NOT NULL DEFAULT 0,
+        expires_at INTEGER,
+        note TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        last_login_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS account_tokens (
+        token TEXT PRIMARY KEY,
+        account_id INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        ua TEXT NOT NULL DEFAULT '',
+        ip TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_account_tokens_account ON account_tokens (account_id);
       CREATE TABLE IF NOT EXISTS card_devices (
         code TEXT NOT NULL,
         device_id TEXT NOT NULL,
@@ -127,6 +189,13 @@ export class AdminStore {
         payload TEXT NOT NULL
       );
     `);
+
+    // 旧库补列：card_keys.account_id 记录该激活码绑定的账号。
+    const cardColumns = this.db.prepare('PRAGMA table_info(card_keys)').all().map((col) => col.name);
+    if (!cardColumns.includes('account_id')) {
+      this.db.exec('ALTER TABLE card_keys ADD COLUMN account_id INTEGER');
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_card_account ON card_keys (account_id)');
 
     const insertSetting = this.db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
     for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) insertSetting.run(key, value);
@@ -381,70 +450,201 @@ export class AdminStore {
     return assessCard(row, now());
   }
 
-  // 强制授权校验：未核销则原子核销（status→used、写 used_at），已核销则检查有效期。
-  // 并发安全：仅在仍为 unused 时更新，命中 0 行说明被抢先核销，重读后按有效期判定。
-  // 传入 device 时再叠加设备数限制：一卡最多 maxDevices 台活跃设备，idleMs 未活跃自动释放。
-  authorizeCard(code, device, limits) {
-    const v = this._authorizeKey(code);
-    if (!v.valid || !device || !device.id) return v;
-    const bind = this._bindDevice(str(code, 40).toUpperCase(), device, limits);
-    return bind.valid ? v : bind;
-  }
-
-  _authorizeKey(code) {
-    const key = str(code, 40).toUpperCase();
-    if (!key) return { valid: false, reason: '缺少授权卡密' };
+  // 旧版 ?code= 过渡鉴权：卡密存在、未停用、且（未核销或未绑定账号）视为有效。
+  // 已被账号认领的卡密不再能直接当登录凭证，强制迁移到 token。
+  _legacyCardValid(code) {
+    const key = str(code, 64).toUpperCase();
+    if (!key) return false;
     const row = this.db.prepare('SELECT * FROM card_keys WHERE code = ?').get(key);
-    const v = assessCard(row, now());
-    if (!v.valid) return v;
-    if (v.fresh) {
-      const nowMs = now();
-      const info = this.db.prepare("UPDATE card_keys SET status='used', used_at=? WHERE code=? AND status='unused'").run(nowMs, key);
-      if (info.changes > 0) {
-        return { valid: true, days: v.days, expiresAt: v.days ? nowMs + v.days * DAY_MS : null, fresh: true };
-      }
-      const row2 = this.db.prepare('SELECT * FROM card_keys WHERE code = ?').get(key);
-      return assessCard(row2, now());
-    }
-    return v;
+    if (!row || row.status === 'disabled') return false;
+    if (row.status === 'used' && row.account_id != null) return false;
+    const exp = cardExpiry(row);
+    return exp == null || exp > now();
   }
 
-  // 设备绑定：已绑定刷新心跳（60 秒写库节流）；新设备在活跃名额内原子占用，
-  // 超出返回 deviceLimit。长期未活跃设备先清理释放名额。
-  _bindDevice(key, device, { maxDevices = 2, idleMs = 15 * DAY_MS } = {}) {
+  // ---- 账号 ----
+  // 注册：校验用户名与激活码，事务内建号并核销卡密，成功后签发 token。
+  registerAccount({ username, password, code, ua, ip } = {}) {
+    const name = str(username, 64);
+    assertCredentials(name, password);
+    const key = name.toLowerCase();
+    if (this.db.prepare('SELECT 1 AS x FROM accounts WHERE username_key = ?').get(key)) {
+      throw new Error('用户名已存在');
+    }
+    const card = this._cardForActivation(code);
     const nowMs = now();
-    const id = str(device.id, 64);
-    if (!id) return { valid: true };
-    const ua = str(device.ua || '', 200);
-    const ip = str(device.ip || '', 64);
-    const activeSince = nowMs - idleMs;
-    const existing = this.db.prepare('SELECT last_seen FROM card_devices WHERE code=? AND device_id=?').get(key, id);
-    if (existing) {
-      if (nowMs - Number(existing.last_seen) > 60000) {
-        this.db.prepare('UPDATE card_devices SET last_seen=?, ua=?, ip=? WHERE code=? AND device_id=?').run(nowMs, ua, ip, key, id);
-      }
-      return { valid: true };
+    let accountId = 0;
+    const tx = this.db.transaction(() => {
+      const info = this.db.prepare(`INSERT INTO accounts
+        (username, username_key, password_hash, status, permanent, expires_at, note, created_at)
+        VALUES (?, ?, ?, 'active', 0, NULL, '', ?)`)
+        .run(name, key, hashPassword(password), nowMs);
+      accountId = Number(info.lastInsertRowid);
+      const consumed = this.db.prepare(`UPDATE card_keys SET status='used', used_at=?, account_id=?
+        WHERE code=? AND (status='unused' OR (status='used' AND account_id IS NULL))`)
+        .run(nowMs, accountId, card.code);
+      if (!consumed.changes) throw new Error('激活码已被使用');
+      const term = cardTerm(card.days, nowMs);
+      this.db.prepare('UPDATE accounts SET permanent=?, expires_at=? WHERE id=?')
+        .run(term.permanent, term.expiresAt, accountId);
+    });
+    try {
+      tx();
+    } catch (error) {
+      if (/UNIQUE|constraint/i.test(String((error && error.message) || ''))) throw new Error('用户名已存在');
+      throw error;
     }
-    this.db.prepare('DELETE FROM card_devices WHERE code=? AND last_seen < ?').run(key, activeSince);
-    const info = this.db.prepare(`INSERT INTO card_devices (code, device_id, first_seen, last_seen, ua, ip)
-      SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM card_devices WHERE code=? AND last_seen >= ?) < ?`)
-      .run(key, id, nowMs, nowMs, ua, ip, key, activeSince, maxDevices);
-    if (info.changes > 0) return { valid: true };
-    // 并发下另一请求可能刚插入同一设备
-    if (this.db.prepare('SELECT 1 AS x FROM card_devices WHERE code=? AND device_id=?').get(key, id)) return { valid: true };
-    return { valid: false, reason: `设备数超限：每张卡密最多 ${maxDevices} 台设备，请联系站长解绑或等待闲置设备自动释放`, deviceLimit: true };
+    const token = this._issueToken(accountId, { ua, ip });
+    return { account: this.getAccount(accountId), token };
   }
 
-  listCardDevices(code) {
-    return this.db.prepare('SELECT device_id, first_seen, last_seen, ua, ip FROM card_devices WHERE code=? ORDER BY last_seen DESC')
-      .all(str(code, 40).toUpperCase());
+  loginAccount(username, password, { ua, ip } = {}) {
+    const key = str(username, 64).toLowerCase();
+    if (!key) throw new Error('请输入用户名');
+    const row = this.db.prepare('SELECT * FROM accounts WHERE username_key = ?').get(key);
+    if (!row || !verifyPassword(password, row.password_hash)) throw new Error('用户名或密码错误');
+    if (row.status === 'disabled') throw new Error('账号已停用');
+    if (!accountUsable(row)) throw new Error('账号未激活或已过期，请使用激活码续期');
+    this.db.prepare('UPDATE accounts SET last_login_at=? WHERE id=?').run(now(), row.id);
+    return { account: this.getAccount(row.id), token: this._issueToken(row.id, { ua, ip }) };
   }
 
-  unbindCardDevice(code, deviceId, legacyOnly = false) {
-    const key = str(code, 40).toUpperCase();
-    if (legacyOnly) return this.db.prepare("DELETE FROM card_devices WHERE code=? AND device_id LIKE 'auto-%'").run(key).changes >= 0;
-    if (deviceId) return this.db.prepare('DELETE FROM card_devices WHERE code=? AND device_id=?').run(key, str(deviceId, 64)).changes > 0;
-    return this.db.prepare('DELETE FROM card_devices WHERE code=?').run(key).changes >= 0;
+  // 续期：核销一张新卡密，在「当前到期时间与现在」的较晚者上顺延。
+  renewAccount(accountId, code) {
+    const id = Number(accountId);
+    const account = this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(id);
+    if (!account) throw new Error('账号不存在');
+    if (account.status !== 'active') throw new Error('账号已停用');
+    const card = this._cardForActivation(code);
+    const nowMs = now();
+    const tx = this.db.transaction(() => {
+      const consumed = this.db.prepare(`UPDATE card_keys SET status='used', used_at=?, account_id=?
+        WHERE code=? AND (status='unused' OR (status='used' AND account_id IS NULL))`)
+        .run(nowMs, id, card.code);
+      if (!consumed.changes) throw new Error('激活码已被使用');
+      if (!Number(card.days)) {
+        this.db.prepare('UPDATE accounts SET permanent=1, expires_at=NULL WHERE id=?').run(id);
+      } else if (Number(account.permanent) !== 1) {
+        const base = Math.max(nowMs, Number(account.expires_at) || 0);
+        this.db.prepare('UPDATE accounts SET expires_at=? WHERE id=?').run(base + Number(card.days) * DAY_MS, id);
+      }
+    });
+    tx();
+    return this.getAccount(id);
+  }
+
+  _cardForActivation(code) {
+    const key = str(code, 64).toUpperCase();
+    if (!key) throw new Error('请输入激活码');
+    const row = this.db.prepare('SELECT * FROM card_keys WHERE code = ?').get(key);
+    if (!row) throw new Error('激活码不存在');
+    if (row.status === 'disabled') throw new Error('激活码已停用');
+    if (row.status === 'used' && row.account_id != null) throw new Error('激活码已被使用');
+    return row;
+  }
+
+  _issueToken(accountId, { ua, ip } = {}) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const created = now();
+    this.db.prepare('INSERT INTO account_tokens (token, account_id, created_at, expires_at, ua, ip) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(tokenHash(token), Number(accountId), created, created + AUTH_TOKEN_TTL_MS, str(ua, 200), str(ip, 64));
+    this.db.prepare('DELETE FROM account_tokens WHERE expires_at < ?').run(created);
+    return token;
+  }
+
+  accountFromToken(token) {
+    if (!token) return null;
+    const row = this.db.prepare(`SELECT a.* FROM account_tokens t JOIN accounts a ON a.id = t.account_id
+      WHERE t.token = ? AND t.expires_at > ?`).get(tokenHash(token), now());
+    return accountUsable(row) ? accountView(row) : null;
+  }
+
+  destroyAuthToken(token) {
+    if (!token) return false;
+    return this.db.prepare('DELETE FROM account_tokens WHERE token = ?').run(tokenHash(token)).changes > 0;
+  }
+
+  getAccount(id) {
+    return accountView(this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(Number(id)));
+  }
+
+  listAccounts({ q, page = 1, pageSize = 20 } = {}) {
+    const where = [];
+    const params = [];
+    const keyword = str(q, 40);
+    if (keyword) {
+      where.push('(username_key LIKE ? OR note LIKE ?)');
+      params.push(`%${keyword.toLowerCase()}%`, `%${keyword}%`);
+    }
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const size = Math.max(1, Math.min(100, Math.trunc(Number(pageSize) || 20)));
+    const current = Math.max(1, Math.trunc(Number(page) || 1));
+    const total = this.db.prepare(`SELECT count(*) AS n FROM accounts ${clause}`).get(...params).n;
+    const rows = this.db.prepare(`SELECT * FROM accounts ${clause} ORDER BY id DESC LIMIT ? OFFSET ?`)
+      .all(...params, size, (current - 1) * size);
+    return {
+      total,
+      page: current,
+      pagecount: Math.max(1, Math.ceil(total / size)),
+      list: rows.map(accountView),
+    };
+  }
+
+  createAccount({ username, password, days, note } = {}) {
+    const name = str(username, 64);
+    assertCredentials(name, password);
+    const key = name.toLowerCase();
+    if (this.db.prepare('SELECT 1 AS x FROM accounts WHERE username_key = ?').get(key)) throw new Error('用户名已存在');
+    const hasDays = days !== undefined && days !== null && days !== '';
+    const n = hasDays ? Math.max(0, Math.min(3650, Math.trunc(Number(days)))) : null;
+    const permanent = n === 0 ? 1 : 0;
+    const expiresAt = n == null || n === 0 ? null : now() + n * DAY_MS;
+    const info = this.db.prepare(`INSERT INTO accounts
+      (username, username_key, password_hash, status, permanent, expires_at, note, created_at)
+      VALUES (?, ?, ?, 'active', ?, ?, ?, ?)`)
+      .run(name, key, hashPassword(password), permanent, expiresAt, str(note, 120), now());
+    return this.getAccount(info.lastInsertRowid);
+  }
+
+  updateAccount(id, patch = {}) {
+    const account = this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(Number(id));
+    if (!account) throw new Error('账号不存在');
+    if (patch.status !== undefined) {
+      if (!ACCOUNT_STATUS.has(patch.status)) throw new Error('非法状态');
+      this.db.prepare('UPDATE accounts SET status=? WHERE id=?').run(patch.status, Number(id));
+    }
+    if (patch.note !== undefined) {
+      this.db.prepare('UPDATE accounts SET note=? WHERE id=?').run(str(patch.note, 120), Number(id));
+    }
+    if (patch.password !== undefined && String(patch.password) !== '') {
+      assertCredentials(account.username, patch.password);
+      this.db.prepare('UPDATE accounts SET password_hash=? WHERE id=?').run(hashPassword(patch.password), Number(id));
+      this.db.prepare('DELETE FROM account_tokens WHERE account_id=?').run(Number(id));
+    }
+    if (patch.days !== undefined && patch.days !== null && patch.days !== '') {
+      const n = Math.max(0, Math.min(3650, Math.trunc(Number(patch.days))));
+      if (!n) {
+        this.db.prepare('UPDATE accounts SET permanent=1, expires_at=NULL WHERE id=?').run(Number(id));
+      } else if (Number(account.permanent) !== 1) {
+        const base = Math.max(now(), Number(account.expires_at) || 0);
+        this.db.prepare('UPDATE accounts SET permanent=0, expires_at=? WHERE id=?').run(base + n * DAY_MS, Number(id));
+      }
+    }
+    return this.getAccount(id);
+  }
+
+  deleteAccount(id) {
+    const accountId = Number(id);
+    const tx = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM account_tokens WHERE account_id=?').run(accountId);
+      this.db.prepare('UPDATE card_keys SET account_id=NULL WHERE account_id=?').run(accountId);
+      return this.db.prepare('DELETE FROM accounts WHERE id=?').run(accountId).changes > 0;
+    });
+    return tx();
+  }
+
+  exportAccounts() {
+    return this.db.prepare('SELECT * FROM accounts ORDER BY id DESC').all().map(accountView);
   }
 
   // ---- 概览 ----
@@ -455,6 +655,10 @@ export class AdminStore {
     const cardStats = this.db.prepare("SELECT status, count(*) AS n FROM card_keys GROUP BY status").all();
     const cards = { unused: 0, used: 0, disabled: 0 };
     for (const row of cardStats) if (row.status in cards) cards[row.status] = row.n;
+    const accountsTotal = count('SELECT count(*) AS n FROM accounts');
+    const accountsDisabled = count("SELECT count(*) AS n FROM accounts WHERE status = 'disabled'");
+    const accountsActive = count(`SELECT count(*) AS n FROM accounts
+      WHERE status = 'active' AND (permanent = 1 OR (expires_at IS NOT NULL AND expires_at > ${now()}))`);
     return {
       vods: count('SELECT count(*) AS n FROM vods'),
       queries: count('SELECT count(*) AS n FROM queries'),
@@ -463,6 +667,12 @@ export class AdminStore {
       navAds: count("SELECT count(*) AS n FROM ads WHERE slot = 'nav' AND enabled = 1"),
       cards,
       cardsTotal: cards.unused + cards.used + cards.disabled,
+      accounts: {
+        total: accountsTotal,
+        active: accountsActive,
+        expired: Math.max(0, accountsTotal - accountsActive - accountsDisabled),
+        disabled: accountsDisabled,
+      },
     };
   }
 }

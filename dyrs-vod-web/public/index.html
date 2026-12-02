@@ -9,7 +9,7 @@
   <!-- hls.js 仅在首次播放时按需加载，提前建连省一个 RTT -->
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
-  <link rel="stylesheet" href="/styles.css?v=20261201a" />
+  <link rel="stylesheet" href="/styles.css?v=20261202b" />
 </head>
 <body>
   <header class="topbar">
@@ -27,6 +27,7 @@
       <a href="#" data-view="live" class="nav-link">直播</a>
       <a href="#" data-view="tvbox" class="nav-link">TVBox</a>
       <a href="#" data-view="docs" class="nav-link">API</a>
+      <button type="button" id="authBtn" class="nav-link auth-btn">登录</button>
     </nav>
     <span class="status-pill" id="statusPill">检测中…</span>
   </header>
@@ -45,6 +46,6 @@
     <p class="footer-links"><a href="/admin">站点管理</a></p>
   </footer>
 
-  <script src="/app.js?v=20261202c" defer></script>
+  <script src="/app.js?v=20261202d" defer></script>
 </body>
 </html>

@@ -120,13 +120,13 @@ const TURNSTILE_SECRET = String(ENV.TURNSTILE_SECRET || '').trim();
 const TURNSTILE_ON = Boolean(TURNSTILE_SITE_KEY && TURNSTILE_SECRET);
 const UPSTREAM_TIMEOUT_MS = Number(ENV.UPSTREAM_TIMEOUT_MS) || 5000;
 const PAGE_SIZE = Math.max(10, Math.min(100, Number(ENV.VOD_PAGE_SIZE) || 40));
-// 卡密强制授权：默认开启。外部采集/播放调用必须携带有效卡密（?code= / X-Auth-Code / qy_card），
-// 否则片库列表/详情/搜索/TVBox 配置/播放解析/直播一律 401，播放受限。
+// 账号强制授权：默认开启。外部采集/播放调用必须携带有效账号 token（?token= / X-Auth-Token /
+// Authorization: Bearer / qy_auth Cookie），否则片库列表/详情/搜索/TVBox 配置/播放解析/直播一律 401。
 // 仅本地调试或明确公开运营时设 REQUIRE_CARD=0 关闭。
 const REQUIRE_CARD = ENV.REQUIRE_CARD !== '0';
-// 卡密设备数限制：一卡最多 N 台活跃设备，闲置超过指定天数自动释放名额。
-const CARD_MAX_DEVICES = Math.max(1, Math.min(20, Number(ENV.CARD_MAX_DEVICES) || 5));
-const CARD_DEVICE_IDLE_MS = Math.max(1, Number(ENV.CARD_DEVICE_IDLE_DAYS) || 15) * 24 * 3600 * 1000;
+// 迁移兼容：旧 ?code= 卡密仍可临时访问；已被账号认领的卡密失效。存量客户端换完后设 LEGACY_CARD_AUTH=0 关闭。
+const LEGACY_CARD_AUTH = ENV.LEGACY_CARD_AUTH !== '0';
+const AUTH_COOKIE = 'qy_auth';
 // 需要授权才能访问的路径（精确匹配）。公开路径：/api/health、/api/site、/api/ads、
 // /api/card/verify、/img、/api/admin/*、/admin 与静态前端。
 const AUTH_PROTECTED_PATHS = new Set([
@@ -2192,15 +2192,15 @@ async function publicDetailPayload(rows, base, withPlay) {
   };
 }
 
-// 授权模式下把卡密与设备标识拼进返回的播放地址：TVBox 等第三方客户端请求绝对播放地址时
-// 不会透传 api 的 ?code=/?did=，不带卡密会被 401 拦截；非授权模式不拼，避免卡密泄露。
-function withCardOnPlay(payload, code, did) {
-  if (!REQUIRE_CARD || !code || !payload || !Array.isArray(payload.list)) return payload;
-  const suffix = `&code=${encodeURIComponent(code)}${did ? `&did=${encodeURIComponent(did)}` : ''}`;
+// 授权模式下把账号 token 拼进返回的播放地址：TVBox 等第三方客户端请求绝对播放地址时
+// 不会透传 api 的 ?token=，不带 token 会被 401 拦截；非授权模式不拼。
+function withAuthOnPlay(payload, token) {
+  if (!REQUIRE_CARD || !token || !payload || !Array.isArray(payload.list)) return payload;
+  const suffix = `&token=${encodeURIComponent(token)}`;
   for (const item of payload.list) {
     if (!item || typeof item.vod_play_url !== 'string' || !item.vod_play_url.includes('/play.m3u8?')) continue;
     item.vod_play_url = item.vod_play_url.replace(/\/play\.m3u8\?[^#$]+/g, (link) =>
-      link.includes('code=') ? link : link + suffix);
+      link.includes('token=') ? link : link + suffix);
   }
   return payload;
 }
@@ -2300,11 +2300,11 @@ async function collectBatch({ pages = 3, force = false } = {}) {
 // （分片 403 是单 IP 限流而非防盗链），已移除，不再强制播放器对所有线路带它。
 const TVBOX_HEADER = { 'User-Agent': UA };
 
-function tvboxConfig(base, code, did) {
-  // 授权模式下把卡密与设备标识注入 api 地址，TVBox 后续 list/detail/play 请求自动透传；
-  // 设备标识同时写入站点 header，播放等不带 query 的场景也能识别设备。
-  const cardQuery = code ? `?code=${encodeURIComponent(code)}${did ? `&did=${encodeURIComponent(did)}` : ''}` : '';
-  const api = `${base}/api.php/provide/vod${cardQuery}`;
+function tvboxConfig(base, token) {
+  // 账号 token 注入 api / live 地址，TVBox 后续 list/detail/play 请求自动透传；
+  // 同时写入站点 header，播放等不带 query 的场景也能通过请求头鉴权。
+  const query = token ? `?token=${encodeURIComponent(token)}` : '';
+  const api = `${base}/api.php/provide/vod${query}`;
   return {
     name: '趣影',
     sites: [{
@@ -2315,12 +2315,12 @@ function tvboxConfig(base, code, did) {
       searchable: 1,
       quickSearch: 1,
       filterable: 1,
-      header: did ? { ...TVBOX_HEADER, 'X-Device-Id': did } : TVBOX_HEADER,
+      header: token ? { ...TVBOX_HEADER, 'X-Auth-Token': token } : TVBOX_HEADER,
     }],
     lives: [{
       name: '趣影直播',
       type: 0,
-      url: `${base}/live.m3u${cardQuery}`,
+      url: `${base}/live.m3u${query}`,
       epg: LIVE_EPG_URL,
     }],
     parses: [],
@@ -2340,6 +2340,7 @@ async function sitePayload() {
     adsEnabled: (settings.ads_enabled == null ? '1' : String(settings.ads_enabled)) !== '0',
     carouselInterval: Math.max(2000, Math.min(15000, Number(settings.carousel_interval) || 5000)),
     requireCard: REQUIRE_CARD,
+    accountsEnabled: REQUIRE_CARD,
     turnstileSiteKey: TURNSTILE_ON ? TURNSTILE_SITE_KEY : '',
   };
 }
@@ -2356,67 +2357,63 @@ function parseCookies(req) {
   return out;
 }
 
-// 从请求中提取授权卡密：query ?code= → X-Auth-Code 头 → qy_card cookie。
-// TVBox 配置地址带 ?code=XXX，后续请求会透传；Web 前台用 cookie。
-function extractCardCode(req, url) {
+// 提取账号 token：query ?token= → X-Auth-Token → Authorization: Bearer → qy_auth Cookie。
+function extractAuthToken(req, url) {
+  const q = url.searchParams.get('token');
+  if (q) return q.trim();
+  const h = req.headers['x-auth-token'];
+  if (h) return String(h).trim();
+  const bearer = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
+  if (bearer) return bearer[1].trim();
+  const cookie = parseCookies(req)[AUTH_COOKIE];
+  return cookie ? cookie.trim() : '';
+}
+
+// 迁移兼容：只认 ?code= / X-Auth-Code，用于存量 TVBox 配置。
+function extractLegacyCard(req, url) {
   const q = url.searchParams.get('code');
   if (q) return q.trim();
   const h = req.headers['x-auth-code'];
-  if (h) return String(h).trim();
-  const c = parseCookies(req).qy_card;
-  if (c) return c.trim();
-  return '';
+  return h ? String(h).trim() : '';
 }
 
-// 客户端原始上报标识：?did= → X-Device-Id 头 → qy_did cookie；无上报返回 ''。
-// 拼播放地址/配置时必须用这个原始值，不能用指纹（否则哈希会被二次哈希）。
-function reportedDeviceId(req, url) {
-  const clean = (v) => String(v || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
-  return clean(url.searchParams.get('did')) || clean(req.headers['x-device-id']) || clean(parseCookies(req).qy_did);
-}
-
-// 设备指纹：有上报标识时直接用上报标识的哈希（不混 UA）——did 本身就是设备唯一 ID；
-// 线上实测 TVBox 的 API 请求（LiveTV/1.0）与播放器（Mozilla/5.0 ... Chrome/120）UA 不同，
-// 若指纹混入 UA 会把同一物理设备劈成多台。无上报头时回退 hash(卡密+UA)：CF→Vercel
-// 链路拿不到真实客户端 IP（全是轮换回源 IP），同卡同 UA 视为一台，宁可放宽也不误判。
-function extractDeviceId(req, url) {
-  const reported = reportedDeviceId(req, url);
-  const ua = String(req.headers['user-agent'] || '');
-  if (reported) return 'u' + crypto.createHash('sha1').update(reported).digest('hex').slice(0, 20);
-  const card = extractCardCode(req, url);
-  return 'auto-' + crypto.createHash('sha1').update(`${card}|${ua}`).digest('hex').slice(0, 16);
-}
-
-// 卡密强制授权中间件。返回 true 放行，false 表示已写入 401/503 响应，调用方应直接 return。
-async function enforceCardAuth(req, res, p, url) {
+// 账号授权中间件。返回 true 放行，false 表示已写入 401/503 响应，调用方应直接 return。
+async function enforceAuth(req, res, p, url) {
   if (!REQUIRE_CARD || !AUTH_PROTECTED_PATHS.has(p)) return true;
-  // 后台已登录会话视为最高权限，不再要求卡密（否则管理员在后台刷新直播也会被卡住）
+  // 后台已登录会话视为最高权限，后台刷新直播等操作不再要求账号
   if (await adminToken(req)) return true;
   if (!STORES.adminStore) {
     sendJson(res, 503, { ok: false, error: '授权未启用：数据库不可用' });
     return false;
   }
-  // 只验卡密、不计设备名额的路径：
-  // - /api/vod/tvbox：配置里的 did 下载时才生成，按 auto 绑定会让客户端随后重复占名额；
-  // - 媒体类路径（play/watch/直播清单）：播放器（ExoPlayer 等）不带 X-Device-Id 且 UA
-  //   与 API 请求不同，计名额会让同一物理设备再长出一条兜底记录，媒体请求只验卡密。
-  const DEVICE_FREE_PATHS = new Set(['/api/vod/tvbox', '/play.m3u8', '/watch.m3u8', '/live.m3u', '/live-mini.m3u']);
-  const device = DEVICE_FREE_PATHS.has(p) ? null
-    : { id: extractDeviceId(req, url), ua: String(req.headers['user-agent'] || ''), ip: clientIp(req) };
-  let result;
+  const token = extractAuthToken(req, url);
   try {
-    result = await STORES.adminStore.authorizeCard(extractCardCode(req, url), device, { maxDevices: CARD_MAX_DEVICES, idleMs: CARD_DEVICE_IDLE_MS });
+    if (token) {
+      const account = await STORES.adminStore.accountFromToken(token);
+      if (account) {
+        req.account = account;
+        req.authToken = token;
+        return true;
+      }
+    }
+    if (LEGACY_CARD_AUTH) {
+      const code = extractLegacyCard(req, url);
+      if (code && await STORES.adminStore._legacyCardValid(code)) {
+        req.legacyCard = code;
+        return true;
+      }
+    }
   } catch (error) {
-    // 存储层异常不能炸掉整个函数：降级为 503，由客户端稍后重试
-    console.warn('[quying] authorizeCard failed:', error && error.message);
+    console.warn('[quying] enforceAuth failed:', error && error.message);
     sendJson(res, 503, { ok: false, error: '授权服务暂时不可用，请稍后重试' });
     return false;
   }
-  if (!result.valid) {
-    sendJson(res, 401, { ok: false, error: result.reason || '需要有效授权卡密', code: 401 });
-    return false;
-  }
-  return true;
+  sendJson(res, 401, {
+    ok: false,
+    error: token ? '账号已过期或已停用，请重新登录或使用激活码续期' : '需要登录：请先注册或登录账号',
+    code: 401,
+  });
+  return false;
 }
 
 async function adminToken(req) {
@@ -2549,12 +2546,78 @@ function adminCookie(req, value, maxAge) {
   return `qy_admin=${value}; Path=/; HttpOnly; SameSite=Lax${secureCookie(req) ? '; Secure' : ''}; Max-Age=${maxAge}`;
 }
 
+// 账号会话 Cookie：HttpOnly，网页端无需在 JS 里保存 token。
+function authCookie(req, value, maxAge) {
+  return `${AUTH_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax${secureCookie(req) ? '; Secure' : ''}; Max-Age=${maxAge}`;
+}
+
 // 只回显短的业务校验信息；SQL/驱动细节不外泄到前端。
 function adminErrorText(error) {
   const raw = String((error && error.message) || '').trim();
   if (!raw || raw.length > 80) return '';
   if (/(sql|sqlite|postgres|relation|column|constraint|syntax|duplicate key|undefined|econn|etimedout)/i.test(raw)) return '';
   return raw;
+}
+
+const AUTH_COOKIE_MAX_AGE = 180 * 24 * 3600;
+
+// 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期。返回 true 表示已处理。
+async function handleAccountAuth(req, res, p, url) {
+  if (p !== '/api/auth' && !p.startsWith('/api/auth/')) return false;
+  if (!STORES.adminStore) {
+    sendJson(res, 503, { ok: false, error: '账号服务未启用：数据库不可用' });
+    return true;
+  }
+  const method = req.method;
+  if (method !== 'GET' && !sameOrigin(req)) {
+    sendJson(res, 403, { ok: false, error: '跨站请求被拒绝' });
+    return true;
+  }
+  try {
+    if (p === '/api/auth/me' && method === 'GET') {
+      const token = extractAuthToken(req, url);
+      const account = token ? await STORES.adminStore.accountFromToken(token) : null;
+      if (!account) { sendJson(res, 401, { ok: false, error: '未登录' }); return true; }
+      sendJson(res, 200, { ok: true, account, token });
+      return true;
+    }
+    if (p === '/api/auth/logout' && method === 'POST') {
+      await STORES.adminStore.destroyAuthToken(extractAuthToken(req, url));
+      res.setHeader('Set-Cookie', authCookie(req, '', 0));
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    if ((p === '/api/auth/register' || p === '/api/auth/login') && method === 'POST') {
+      const bucket = p === '/api/auth/register' ? 'register' : 'accountlogin';
+      const wait = throttleWait(req, bucket, p === '/api/auth/register' ? 5 : 10);
+      if (wait) { tooManyAttempts(res, wait); return true; }
+      throttleHit(req, bucket, 10 * 60 * 1000);
+      const body = (await readJsonBody(req)) || {};
+      const meta = { ua: String(req.headers['user-agent'] || ''), ip: clientIp(req) };
+      const result = p === '/api/auth/register'
+        ? await STORES.adminStore.registerAccount({ username: body.username, password: body.password, code: body.code, ...meta })
+        : await STORES.adminStore.loginAccount(body.username, body.password, meta);
+      res.setHeader('Set-Cookie', authCookie(req, result.token, AUTH_COOKIE_MAX_AGE));
+      sendJson(res, 200, { ok: true, account: result.account, token: result.token });
+      return true;
+    }
+    if (p === '/api/auth/renew' && method === 'POST') {
+      const token = extractAuthToken(req, url);
+      const account = token ? await STORES.adminStore.accountFromToken(token) : null;
+      if (!account) { sendJson(res, 401, { ok: false, error: '请先登录账号' }); return true; }
+      const body = (await readJsonBody(req)) || {};
+      const updated = await STORES.adminStore.renewAccount(account.id, body.code);
+      sendJson(res, 200, { ok: true, account: updated });
+      return true;
+    }
+    sendJson(res, 404, { ok: false, error: 'not found' });
+    return true;
+  } catch (error) {
+    const message = String((error && error.message) || error);
+    console.warn(`[quying] auth ${p} failed: ${message}`);
+    sendJson(res, 400, { ok: false, error: adminErrorText(error) || '操作失败，请稍后重试' });
+    return true;
+  }
 }
 
 async function handleAdmin(req, res, p, url) {
@@ -2761,6 +2824,55 @@ async function handleAdmin(req, res, p, url) {
       return;
     }
 
+    // ---- 账号管理 ----
+    if (p === '/api/admin/accounts' && method === 'GET') {
+      sendJson(res, 200, {
+        ok: true,
+        data: await STORES.adminStore.listAccounts({
+          q: url.searchParams.get('q') || '',
+          page: url.searchParams.get('page'),
+          pageSize: url.searchParams.get('pageSize'),
+        }),
+      });
+      return;
+    }
+    if (p === '/api/admin/accounts' && method === 'POST') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, data: await STORES.adminStore.createAccount(body) });
+      return;
+    }
+    if (p === '/api/admin/accounts/export' && method === 'GET') {
+      const rows = ['用户名,状态,永久,到期时间,备注,创建时间,最近登录'];
+      for (const account of await STORES.adminStore.exportAccounts()) {
+        rows.push([
+          account.username,
+          account.status === 'active' ? '正常' : '停用',
+          account.permanent ? '永久' : '',
+          account.expiresAt ? new Date(account.expiresAt).toISOString() : (account.permanent ? '' : '未激活'),
+          account.note,
+          account.createdAt ? new Date(account.createdAt).toISOString() : '',
+          account.lastLoginAt ? new Date(account.lastLoginAt).toISOString() : '',
+        ].map(csvCell).join(','));
+      }
+      const body = Buffer.from('\uFEFF' + rows.join('\r\n'), 'utf8');
+      writeBody(res, 200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="accounts.csv"',
+        'Cache-Control': 'no-store',
+      }, body);
+      return;
+    }
+    const accountMatch = p.match(/^\/api\/admin\/accounts\/(\d+)$/);
+    if (accountMatch && method === 'PATCH') {
+      const patch = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, data: await STORES.adminStore.updateAccount(accountMatch[1], patch) });
+      return;
+    }
+    if (accountMatch && method === 'DELETE') {
+      sendJson(res, 200, { ok: true, deleted: await STORES.adminStore.deleteAccount(accountMatch[1]) });
+      return;
+    }
+
     if (p === '/api/admin/cards' && method === 'GET') {
       sendJson(res, 200, {
         ok: true,
@@ -2777,30 +2889,6 @@ async function handleAdmin(req, res, p, url) {
       const body = await readJsonBody(req);
       const codes = await STORES.adminStore.generateCards(body);
       sendJson(res, 200, { ok: true, codes });
-      return;
-    }
-    // 已绑设备查看与解绑：deviceId 为空时解绑该卡全部设备
-    if (p === '/api/admin/cards/devices' && method === 'GET') {
-      const code = (url.searchParams.get('code') || '').trim();
-      if (!code) { sendJson(res, 400, { ok: false, error: 'code is required' }); return; }
-      sendJson(res, 200, {
-        ok: true,
-        maxDevices: CARD_MAX_DEVICES,
-        idleDays: Math.round(CARD_DEVICE_IDLE_MS / (24 * 3600 * 1000)),
-        devices: (await STORES.adminStore.listCardDevices(code)).map((d) => ({
-          ...d,
-          // auto- 前缀 = 无上报标识的兜底记录，与真设备（上报 did）区分
-          legacy: String(d.device_id || '').startsWith('auto-'),
-        })),
-      });
-      return;
-    }
-    if (p === '/api/admin/cards/unbind' && method === 'POST') {
-      const body = await readJsonBody(req);
-      const code = String(body.code || '').trim();
-      if (!code) { sendJson(res, 400, { ok: false, error: 'code is required' }); return; }
-      await STORES.adminStore.unbindCardDevice(code, String(body.deviceId || '').trim(), body.legacyOnly === true);
-      sendJson(res, 200, { ok: true });
       return;
     }
     if (p === '/api/admin/cards/export' && method === 'GET') {
@@ -3110,6 +3198,9 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期
+  if (await handleAccountAuth(req, res, p, url)) return;
+
   if (req.method !== 'GET' && !(req.method === 'POST' && (p === '/api/vod/channel' || p === '/api/live/refresh'))) {
     sendJson(res, 405, { ok: false, error: 'method not allowed' });
     return;
@@ -3156,7 +3247,7 @@ async function handleRequest(req, res) {
   }
 
   // ---- 卡密强制授权：受保护路径（列表/详情/搜索/TVBox/播放）需携带有效卡密 ----
-  if (!(await enforceCardAuth(req, res, p, url))) return;
+  if (!(await enforceAuth(req, res, p, url))) return;
 
   // ---- 直播：多源 M3U 采集、同名合并与分页查询，播放地址由客户端直连 ----
   if (p === '/api/live/refresh') {
@@ -3389,17 +3480,13 @@ async function handleRequest(req, res) {
   }
 
   if (p === '/api/vod/tvbox') {
-    // 非授权模式不把卡密写进配置，避免公开配置里泄露卡密
-    const code = REQUIRE_CARD ? extractCardCode(req, url) : '';
-    // 授权模式为每份配置注入设备标识（?did= 复用，否则新发）。响应走 no-store：
-    // 若被 CDN 缓存，不同设备会拿到同一 did，设备名额统计就失效了。
-    if (REQUIRE_CARD) {
-      const rawDid = String(url.searchParams.get('did') || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
-      const did = rawDid || `d${crypto.randomUUID().replace(/-/g, '')}`;
-      sendJson(res, 200, tvboxConfig(base, code, did));
+    // 账号 token 注入配置；带 token 的响应 no-store，避免 CDN 把 A 用户的 token 缓存给 B。
+    const token = extractAuthToken(req, url);
+    if (token) {
+      sendJson(res, 200, tvboxConfig(base, token));
       return;
     }
-    sendJsonCacheable(res, 200, tvboxConfig(base, '', ''), { sMaxAge: 3600, maxAge: 60 });
+    sendJsonCacheable(res, 200, tvboxConfig(base, ''), { sMaxAge: 3600, maxAge: 60 });
     return;
   }
 
@@ -3516,9 +3603,8 @@ async function handleRequest(req, res) {
       play.searchParams.set('id', id);
       play.searchParams.set('p', seq);
       if (REQUIRE_CARD) {
-        play.searchParams.set('code', extractCardCode(req, url));
-        const did = reportedDeviceId(req, url);
-        if (did) play.searchParams.set('did', did);
+        const token = extractAuthToken(req, url);
+        if (token) play.searchParams.set('token', token);
       }
       sendJsonCacheable(res, 200, { code: 1, msg: 'ok', url: play.toString(), name }, { sMaxAge: 300, maxAge: 30 });
       return;
@@ -3640,7 +3726,7 @@ async function handleRequest(req, res) {
         return;
       }
       const rows = await fetchDetail(ids);
-      sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url), reportedDeviceId(req, url)), { sMaxAge: 3600 });
+      sendJson(res, 200, withAuthOnPlay(await publicDetailPayload(rows, base, true), extractAuthToken(req, url)));
       return;
     } catch (e) {
       console.warn(`[quying] detail 502 ids=${(url.searchParams.get('ids') || '').slice(0, 120)}: ${String((e && e.message) || e)}`);
@@ -3657,12 +3743,12 @@ async function handleRequest(req, res) {
     try {
       if (ac === 'detail' && ID_LIST_RE.test(ids)) {
         const rows = await fetchDetail(ids);
-        sendJsonCacheable(res, 200, withCardOnPlay(await publicDetailPayload(rows, base, true), extractCardCode(req, url), reportedDeviceId(req, url)), { sMaxAge: 900 });
+        sendJson(res, 200, withAuthOnPlay(await publicDetailPayload(rows, base, true), extractAuthToken(req, url)));
         return;
       }
       if (ac === 'detail' && wd) {
         const data = await fetchSearch(wd.slice(0, 60), url.searchParams.get('pg'), true);
-        sendJsonCacheable(res, 200, withCardOnPlay(await publicListPayload(data, base, true, { wd }), extractCardCode(req, url), reportedDeviceId(req, url)), { sMaxAge: 300 });
+        sendJson(res, 200, withAuthOnPlay(await publicListPayload(data, base, true, { wd }), extractAuthToken(req, url)));
         return;
       }
       if (ac === 'detail') {
@@ -3672,10 +3758,10 @@ async function handleRequest(req, res) {
           year: parseYear(url.searchParams.get('year')),
           withPlay: true,
         });
-        sendJsonCacheable(res, 200, withCardOnPlay(await publicListPayload(data, base, true, {
+        sendJson(res, 200, withAuthOnPlay(await publicListPayload(data, base, true, {
           t: url.searchParams.get('t'),
           year: parseYear(url.searchParams.get('year')),
-        }), extractCardCode(req, url), reportedDeviceId(req, url)), { sMaxAge: 300 });
+        }), extractAuthToken(req, url)));
         return;
       }
       const data = await fetchList({
