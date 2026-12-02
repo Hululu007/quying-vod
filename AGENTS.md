@@ -2,23 +2,23 @@
 把厂长资源 `changzhang.tv`（主源，替代原 4K 站 `4kcz.com`）与 `bfzy1–5.tv`（暴风，仅元数据兜底，播放地址自 2026-11 起全站 404）的公开采集接口适配为一个统一的 TVBox / MacCMS 兼容 JSON 片库。服务只读取源站公开接口，不保存影片文件；播放时返回上游直链 m3u8 地址。
 
 ## 技术栈
-- Node.js 24+（线上 Vercel 使用 Node 26），内置 `http`/`https`/`fs`/`path` + `node:sqlite`
-- 存储：PostgreSQL（`pg`，Vercel/Neon）优先；未配置连接串时回退本地 SQLite（`node:sqlite`，进程重启即丢失）
+- Node.js 24+；线上运行于 Cloudflare Workers（`nodejs_compat`），内置 `http`/`https`/`fs`/`path` + `node:sqlite`
+- 存储：PostgreSQL（`pg`，Cloudflare Hyperdrive 连接 Neon）优先；未配置连接串时回退本地 SQLite（`node:sqlite`，进程重启即丢失）
 - 两个源均为 MacCMS JSON API，无需 HTML 解析；ID 前缀区分命名空间：厂长 `cz-N`、暴风纯数字
 - 进程内 Map 缓存 + 数据库缓存：列表 60min、详情 12h、TVBox 配置 1h；过期目录先返回再后台刷新
 - 直播快照缓存 24h 并落库（`live_snapshots` 单行表）：冷启动/跨实例直接读库，采集成功后写回
 
 ## 目录结构
-- `dyrs-vod-web/server.mjs`：全部路由与业务逻辑；默认导出 `requestHandler`，同时供本地 `http.createServer` 与 Vercel 函数调用
+- `dyrs-vod-web/server.mjs`：全部路由与业务逻辑；默认导出 `requestHandler`，同时供本地 `http.createServer` 与 Cloudflare Worker 调用
 - `dyrs-vod-web/db-layer.mjs`：存储工厂 `initStores()`，优先级 postgres → sqlite；`DISABLE_DB=1` 可完全禁用
 - `dyrs-vod-web/pg-store.mjs`：PostgreSQL 存储（自动建表，异步接口）
 - `dyrs-vod-web/catalog-store.mjs`：本地 SQLite 影片、剧集元数据与查询快照；播放地址不入库
 - `dyrs-vod-web/admin-store.mjs`：本地 SQLite 站点设置、广告位、卡密与管理员会话
 - `dyrs-vod-web/sqlite-compat.mjs`：`node:sqlite` 驱动封装（pragma/exec/prepare/transaction）
 - `dyrs-vod-web/public/`：前端静态页（`index.html`、`app.js`、`styles.css`、`admin.html`、`admin.js`、`admin.css`、`favicon.svg`）
-- `dyrs-vod-web/vercel.json`：Vercel 入口（`server.mjs`）与 `public/**` 打包配置
+- `dyrs-vod-web/wrangler.jsonc`：Cloudflare Worker 入口与绑定（Static Assets、Hyperdrive、KV、Cron）
 - `dyrs-vod-web/build.sh`：构建到 `dist/`；`dyrs-vod-web/run.sh`：启动脚本（支持 `-p`，默认 `PORT=8000`）
-- `.coze`：旧平台入口，仅作参考；正式部署走 Vercel
+- `.coze`：旧平台入口，仅作参考；正式部署走 Cloudflare Workers
 
 ## 关键入口
 - `/api/vod/list`、`/api/vod/search`、`/api/vod/detail`（别名 `/api.php/provide/vod`、`/vod`、`/`）：`ac=list|detail`、`t` 一级分类 1–5 或二级 MacCMS type_id（21/24/31/46…）、`year`、`wd`、`ids`；默认每页 40 条
@@ -45,7 +45,7 @@
 - 全部失败：浏览器文档导航回 `/?error=playback` 并提示“所有播放源暂不可用”；API、TVBox、`/resolve` 返回 HTTP 502 JSON
 
 ## 环境变量
-- `DATABASE_URL` / `POSTGRES_URL` / `POSTGRES_URL_NON_POOLING`（或 `PGHOST`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`）：PostgreSQL 连接；Vercel + Neon 会自动注入
+- `DATABASE_URL` / `POSTGRES_URL` / `POSTGRES_URL_NON_POOLING`（或 `PGHOST`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`）：PostgreSQL 连接；线上 Worker 通过 `HYPERDRIVE` 绑定访问 Neon
 - `VOD_DB_PATH`：本地 SQLite 回退时的文件路径，默认 `dyrs-vod-web/data/catalog.db`
 - `DISABLE_DB`：设为 `1` 时禁用数据库，全部请求实时回源，后台不可用
 - `CZ_UPSTREAM_HOST`：厂长 API 镜像列表，默认 `https://api.changzhang.tv`（兼容旧变量 `FOURKCZ_UPSTREAM_HOST`）；`CZ_SITE_HOST` 为主站 Referer，默认 `https://changzhang.tv`
@@ -60,12 +60,12 @@
 - `REQUIRE_CARD`：设为 `1` 开启卡密强制授权，片库列表/详情/搜索/TVBox 配置/播放解析均需携带有效卡密；默认关闭（公开访问）。开启后 TVBox 配置地址需带 `?code=XXX`，返回的 `api` 会自动透传卡密
 - `PUBLIC_URL`：对外域名，用于生成 TVBox api 与播放链接；未设置时按请求 Host 推断
 - `LIVE_CACHE_TTL_MS`：直播快照内存+数据库有效期，默认 86400000（24h）；`LIVE_COLD_WAIT_MS`：冷启动首个请求同步等待采集的上限
-- `PORT`：本地监听端口，默认 8000（Vercel 不使用）
+- `PORT`：本地监听端口，默认 8000（Worker 不使用）
 
 ## 上游采集节流
 - 每个主机独立排队，同一主机请求间隔不小于 `UPSTREAM_MIN_INTERVAL_MS`，避免并发突发
 - 列表缓存 60 分钟、详情缓存 12 小时；相同 URL 的并发请求合并为一次上游抓取
-- 每次真实采集（列表/搜索/详情）都立即写入数据库；Vercel 上过期缓存改为同步刷新，避免实例回收导致刷新结果丢失
+- 每次真实采集（列表/搜索/详情）都立即写入数据库；Worker 上过期缓存改为同步刷新，避免实例回收导致刷新结果丢失
 - 厂长列表的多页拉取与 `ac=detail` 详情补全按页串行（共用主机节流），避免并发突发
 - 三个源均为 JSON 接口，无 WAF/TLS 指纹问题；厂长请求带 `Referer: https://changzhang.tv/` 与浏览器 UA
 - 返回停运/拦截/验证码页或请求失败的主机进入冷却期，期间直接跳过，由下一个镜像接管
@@ -73,10 +73,10 @@
 ## 运行与部署
 - 本地启动：`cd dyrs-vod-web && npm install && npm start`（需 Node 24+）
 - 构建：`bash dyrs-vod-web/build.sh` 输出到 `dist/`，并在产物目录安装生产依赖
-- 线上：Vercel 项目 `quying-vod`，推送 `main` 自动部署，生产域名 `https://quying.de5.net`
-- 另有 Cloudflare Workers 部署：`wrangler deploy`（`wrangler.jsonc` 配置 Hyperdrive 连接 Neon + Static Assets），地址 `https://quying-vod.aiduanju-ly194589.workers.dev`
-- 数据库：Vercel Storage 的 Neon Postgres（`quying-db`），连接串由 Vercel 注入 `DATABASE_URL`
-- Vercel 入口为 `server.mjs` 的默认导出，`vercel.json` 负责把 `public/**` 打进函数包
+- 线上：Cloudflare Worker `quying-vod`（Workers Builds 连接 GitHub 仓库 `ly194589/quying-vod`，推送 `main` 自动构建部署），生产域名 `https://quying.de5.net`，另有 `https://quying-vod.aiduanju-ly194589.workers.dev`
+- 部署命令 `npx wrangler deploy`；`wrangler.jsonc` 配置 Hyperdrive 连接 Neon + Static Assets + KV + Cron
+- 数据库：Neon Postgres（`quying-db`），Worker 通过 Hyperdrive 绑定 `HYPERDRIVE` 访问
+- Worker 入口为 `server.mjs` 的默认导出 `requestHandler`，静态资源由 `wrangler.jsonc` 的 `assets.directory`（`public/`）提供
 
 ## 用户偏好与长期约束
 - 源站停运、访问拦截、非 JSON、关键结构缺失一律视为故障并切换，绝不把错误响应伪造成成功数据

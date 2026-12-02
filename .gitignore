@@ -28,7 +28,6 @@ __pycache__/
 .next
 .nuxt
 .turbo
-.vercel
 .parcel-cache
 .cache
 coverage

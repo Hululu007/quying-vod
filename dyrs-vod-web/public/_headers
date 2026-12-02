@@ -1,4 +1,4 @@
-# Workers Static Assets 的响应头配置（等价于旧 Vercel 项目的 headers）
+# Workers Static Assets 的响应头配置
 /app.js
   Cache-Control: public, max-age=31536000, immutable
 
