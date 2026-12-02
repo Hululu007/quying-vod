@@ -3789,6 +3789,8 @@ async function handleRequest(req, res) {
         identity_types_supported: ['identity_assertion', 'service_auth'],
         identity_assertion: {
           assertion_types_supported: ['verified_email'],
+          credential_types_supported: ['bearer_token'],
+          claim_uri: `${base}/api/auth/verify-email`,
         },
         credential_types_supported: ['bearer_token'],
         claim_uri: `${base}/api/auth/verify-email`,
