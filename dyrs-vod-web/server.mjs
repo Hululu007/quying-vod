@@ -113,6 +113,11 @@ const TYPE_NAMES = {
   52: '预告片', 53: '体育赛事', 54: '足球', 55: '篮球', 56: '网球', 57: '斯诺克',
 };
 const PUBLIC_URL = (ENV.PUBLIC_URL || '').replace(/\/+$/, '');
+// Cloudflare Turnstile：后台登录人机验证。站点密钥与密钥都配置后才生效，
+// 未配置时完全跳过，不影响现有登录流程。
+const TURNSTILE_SITE_KEY = String(ENV.TURNSTILE_SITE_KEY || '').trim();
+const TURNSTILE_SECRET = String(ENV.TURNSTILE_SECRET || '').trim();
+const TURNSTILE_ON = Boolean(TURNSTILE_SITE_KEY && TURNSTILE_SECRET);
 const UPSTREAM_TIMEOUT_MS = Number(ENV.UPSTREAM_TIMEOUT_MS) || 5000;
 const PAGE_SIZE = Math.max(10, Math.min(100, Number(ENV.VOD_PAGE_SIZE) || 40));
 // 卡密强制授权：默认开启。外部采集/播放调用必须携带有效卡密（?code= / X-Auth-Code / qy_card），
@@ -2335,6 +2340,7 @@ async function sitePayload() {
     adsEnabled: (settings.ads_enabled == null ? '1' : String(settings.ads_enabled)) !== '0',
     carouselInterval: Math.max(2000, Math.min(15000, Number(settings.carousel_interval) || 5000)),
     requireCard: REQUIRE_CARD,
+    turnstileSiteKey: TURNSTILE_ON ? TURNSTILE_SITE_KEY : '',
   };
 }
 
@@ -2459,6 +2465,32 @@ function clientIp(req) {
   return String((req.socket && req.socket.remoteAddress) || 'unknown');
 }
 
+// 校验 Turnstile 令牌：未配置密钥时直接放行；配置后令牌缺失或校验失败一律拒绝。
+async function verifyTurnstile(req, token) {
+  if (!TURNSTILE_ON) return true;
+  const answer = String(token || '').trim();
+  if (!answer) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('turnstile timeout')), 5000);
+  try {
+    const form = new URLSearchParams({ secret: TURNSTILE_SECRET, response: answer });
+    const ip = clientIp(req);
+    if (ip && ip !== 'unknown') form.set('remoteip', ip);
+    const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      body: form,
+      signal: controller.signal,
+    });
+    const data = await response.json();
+    return Boolean(data && data.success === true);
+  } catch (error) {
+    console.warn(`[turnstile] verify failed: ${String((error && error.message) || error)}`);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function throttleKey(req, bucket) {
   return `${bucket}:${clientIp(req)}`;
 }
@@ -2538,7 +2570,12 @@ async function handleAdmin(req, res, p, url) {
     const wait = throttleWait(req, 'login', 8);
     if (wait) { tooManyAttempts(res, wait); return; }
     let body;
-    try { body = await readJsonBody(req); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
+    try { body = (await readJsonBody(req)) || {}; } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
+    if (!await verifyTurnstile(req, body.turnstileToken)) {
+      throttleHit(req, 'login', 10 * 60 * 1000);
+      sendJson(res, 400, { ok: false, error: '人机验证未通过，请刷新后重试' });
+      return;
+    }
     if (!await STORES.adminStore.verifyPassword(body.password || '')) {
       throttleHit(req, 'login', 10 * 60 * 1000);
       sendJson(res, 401, { ok: false, error: '密码错误' });

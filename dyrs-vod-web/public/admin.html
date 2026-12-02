@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex, nofollow" />
   <title>趣影 · 站点后台</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="stylesheet" href="/admin.css?v=20261201d" />
+  <link rel="stylesheet" href="/admin.css?v=20261202a" />
 </head>
 <body>
   <div id="loginView" class="login-wrap hidden">
@@ -15,6 +15,7 @@
       <h1>趣影 · 站点后台</h1>
       <p class="muted">输入管理员密码后进入控制台</p>
       <input type="password" id="loginPassword" placeholder="管理员密码" autocomplete="current-password" />
+      <div id="turnstileBox" class="turnstile-box"></div>
       <button class="btn" type="submit">登录</button>
       <p class="form-error" id="loginErr"></p>
       <a class="muted login-back" href="/">← 返回前台</a>
@@ -51,6 +52,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/admin.js?v=20261201d" defer></script>
+  <script src="/admin.js?v=20261202a" defer></script>
 </body>
 </html>

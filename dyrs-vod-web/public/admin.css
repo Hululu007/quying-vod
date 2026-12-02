@@ -87,6 +87,8 @@ label { display: block; font-size: 12px; color: var(--text-dim); margin-bottom: 
 .login-card .muted { margin: 0 0 22px; }
 .login-card input { margin-bottom: 12px; text-align: center; letter-spacing: 0.15em; }
 .login-card .btn { width: 100%; padding: 12px; }
+.turnstile-box { display: flex; justify-content: center; margin-bottom: 12px; }
+.turnstile-box:empty { display: none; }
 .login-back { display: inline-block; margin-top: 18px; font-size: 12px; }
 .form-error { color: var(--err); font-size: 12px; min-height: 16px; margin: 10px 0 0; }
 

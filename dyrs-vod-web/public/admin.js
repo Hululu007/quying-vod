@@ -20,6 +20,8 @@
   let vodFormOpen = false;
   let categoryCache = null;
   let collectToken = '';
+  let turnstileWidget = null;
+  let turnstileToken = '';
 
   // ---- 基础工具 ----
   function el(tag, attrs = {}, children = []) {
@@ -103,6 +105,42 @@
     pageSub.textContent = sub;
   }
 
+  // ---- Turnstile 人机验证（后台登录，未配置站点密钥时不显示）----
+  async function initTurnstile() {
+    const box = document.getElementById('turnstileBox');
+    if (!box) return;
+    let key = '';
+    try {
+      const res = await fetch('/api/site', { credentials: 'same-origin' });
+      const conf = await res.json();
+      key = String((conf && conf.turnstileSiteKey) || '').trim();
+    } catch { return; }
+    if (!key) return;
+    const render = () => {
+      if (!window.turnstile || turnstileWidget !== null) return;
+      turnstileWidget = window.turnstile.render(box, {
+        sitekey: key,
+        theme: 'dark',
+        callback: (token) => { turnstileToken = token; },
+        'expired-callback': () => { turnstileToken = ''; },
+        'error-callback': () => { turnstileToken = ''; },
+      });
+    };
+    if (window.turnstile) { render(); return; }
+    const script = document.createElement('script');
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    script.async = true;
+    script.onload = render;
+    document.head.appendChild(script);
+  }
+
+  function resetTurnstile() {
+    turnstileToken = '';
+    if (window.turnstile && turnstileWidget !== null) {
+      try { window.turnstile.reset(turnstileWidget); } catch { /* 忽略重置失败 */ }
+    }
+  }
+
   // ---- 登录 ----
   async function checkSession() {
     try {
@@ -133,12 +171,14 @@
     loginErr.textContent = '';
     button.disabled = true;
     try {
-      await api('/api/admin/login', { method: 'POST', body: { password: input.value } });
+      await api('/api/admin/login', { method: 'POST', body: { password: input.value, turnstileToken } });
       input.value = '';
+      resetTurnstile();
       showAdmin();
       toast('登录成功');
     } catch (error) {
       loginErr.textContent = error.message;
+      resetTurnstile();
     } finally {
       button.disabled = false;
     }
@@ -146,6 +186,7 @@
 
   document.getElementById('logoutBtn').addEventListener('click', async () => {
     try { await api('/api/admin/logout', { method: 'POST', body: {} }); } catch { /* 忽略 */ }
+    resetTurnstile();
     showLogin();
   });
 
@@ -1070,5 +1111,6 @@
   }
 
   // ---- 启动 ----
+  initTurnstile();
   checkSession();
 })();
