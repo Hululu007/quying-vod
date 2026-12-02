@@ -1970,6 +1970,8 @@
     updateAuthButton();
     const authBtn = document.getElementById('authBtn');
     if (authBtn) authBtn.addEventListener('click', () => { if (auth) openAccountModal(); else openAuthModal('login'); });
+    // OAuth 发现文档中的 authorization_endpoint 指向 /?login=1，未登录时直接弹出登录框。
+    if (bootParams.get('login') === '1' && !auth) openAuthModal('login');
     // 邮箱一键验证链接跳回：成功时服务端已下发 Cookie，失败时提示重新发送。
     const verified = bootParams.get('verified');
     const verifyError = bootParams.get('verify_error');

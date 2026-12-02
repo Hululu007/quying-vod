@@ -230,6 +230,7 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8',
 };
 
@@ -2451,7 +2452,7 @@ async function adminToken(req) {
   return STORES.adminStore && await STORES.adminStore.validateSession(token) ? token : '';
 }
 
-function readJsonBody(req, limit = 64 * 1024) {
+function readBodyText(req, limit = 64 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -2461,11 +2462,16 @@ function readJsonBody(req, limit = 64 * 1024) {
       chunks.push(chunk);
     });
     req.on('end', () => {
-      if (!chunks.length) return resolve({});
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
-      catch { reject(new Error('JSON 格式错误')); }
+      resolve(chunks.length ? Buffer.concat(chunks).toString('utf8') : '');
     });
     req.on('error', reject);
+  });
+}
+
+function readJsonBody(req, limit = 64 * 1024) {
+  return readBodyText(req, limit).then((text) => {
+    if (!text) return {};
+    try { return JSON.parse(text); } catch { throw new Error('JSON 格式错误'); }
   });
 }
 
@@ -2850,7 +2856,8 @@ async function handleAccountAuth(req, res, p, url) {
     return true;
   }
   const method = req.method;
-  if (method !== 'GET' && !sameOrigin(req)) {
+  // 令牌端点供 agent 直接调用，不经过浏览器同源页面，因此豁免 Origin 校验。
+  if (method !== 'GET' && !sameOrigin(req) && p !== '/api/auth/token') {
     sendJson(res, 403, { ok: false, error: '跨站请求被拒绝' });
     return true;
   }
@@ -2927,6 +2934,45 @@ async function handleAccountAuth(req, res, p, url) {
       const result = await STORES.adminStore.verifyEmailByCode(body.email, body.code, meta);
       res.setHeader('Set-Cookie', authCookie(req, result.token, AUTH_COOKIE_MAX_AGE));
       sendJson(res, 200, { ok: true, account: result.account, token: result.token });
+      return true;
+    }
+    if (p === '/api/auth/token' && method === 'POST') {
+      // OAuth 2.0 资源所有者密码凭据授予（RFC 6749 §4.3）：agent 用账号密码换取 Bearer token，
+      // 与网页登录共用同一套账号与令牌，不额外签发 JWT。
+      const wait = throttleWait(req, 'oauthtoken', 10);
+      if (wait) { tooManyAttempts(res, wait); return true; }
+      throttleHit(req, 'oauthtoken', 10 * 60 * 1000);
+      const contentType = String(req.headers['content-type'] || '');
+      let params = {};
+      try {
+        if (/application\/x-www-form-urlencoded/i.test(contentType)) {
+          params = Object.fromEntries(new URLSearchParams(await readBodyText(req)));
+        } else {
+          params = (await readJsonBody(req)) || {};
+        }
+      } catch {
+        sendJson(res, 400, { error: 'invalid_request', error_description: '请求体格式错误' });
+        return true;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      if (String(params.grant_type || '') !== 'password') {
+        sendJson(res, 400, { error: 'unsupported_grant_type', error_description: '仅支持 grant_type=password' });
+        return true;
+      }
+      try {
+        const result = await STORES.adminStore.loginAccount(params.username, params.password, meta);
+        sendJson(res, 200, {
+          access_token: result.token,
+          token_type: 'Bearer',
+          expires_in: AUTH_COOKIE_MAX_AGE,
+          scope: 'catalog live',
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          error: 'invalid_grant',
+          error_description: adminErrorText(error) || '用户名或密码错误',
+        });
+      }
       return true;
     }
     if ((p === '/api/auth/register' || p === '/api/auth/login') && method === 'POST') {
@@ -3663,6 +3709,45 @@ async function handleRequest(req, res) {
     }, Buffer.from(JSON.stringify(doc)));
     return;
   }
+  if (p === '/.well-known/mcp/server-card.json') {
+    const doc = {
+      $schema: 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json',
+      name: 'quying-vod',
+      version: '1.0.0',
+      title: '趣影 VOD',
+      description: '影视目录、搜索、详情与直播清单的聚合接口。',
+      serverInfo: { name: 'quying-vod', version: '1.0.0' },
+      transport: { type: 'streamable-http', endpoint: `${base}/mcp` },
+      remotes: [{ type: 'streamable-http', url: `${base}/mcp` }],
+      capabilities: { tools: {}, resources: {}, prompts: {} },
+    };
+    writeBody(res, 200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=3600',
+    }, Buffer.from(JSON.stringify(doc)));
+    return;
+  }
+  if (p === '/.well-known/agent-skills/index.json') {
+    const doc = {
+      $schema: 'https://schemas.agentskills.io/discovery/0.2.0/schema.json',
+      skills: [
+        {
+          name: 'quying-vod-api',
+          type: 'skill-md',
+          description: '查询趣影影视聚合站的影片目录、搜索、详情与直播清单接口。',
+          url: `${base}/skills/quying-vod-api/SKILL.md`,
+          digest: 'sha256:5be26da71fb1ffa558d19cc82dc5b8616aacc8e6d15079776d1c6040b82e0e10',
+        },
+      ],
+    };
+    writeBody(res, 200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=3600',
+    }, Buffer.from(JSON.stringify(doc)));
+    return;
+  }
   if (p === '/.well-known/api-catalog') {
     const doc = {
       linkset: [
@@ -3679,6 +3764,47 @@ async function handleRequest(req, res) {
       'Access-Control-Allow-Origin': '*',
       'Cache-Control': 'public, max-age=3600',
     }, Buffer.from(JSON.stringify(doc)));
+    return;
+  }
+
+  // OAuth 2.0 授权服务器元数据（RFC 8414）：描述本站账号密码换取 Bearer token 的端点。
+  if (p === '/.well-known/oauth-authorization-server') {
+    const doc = {
+      issuer: base,
+      authorization_endpoint: `${base}/?login=1`,
+      token_endpoint: `${base}/api/auth/token`,
+      jwks_uri: `${base}/.well-known/jwks.json`,
+      grant_types_supported: ['password'],
+      response_types_supported: ['token'],
+      token_endpoint_auth_methods_supported: ['none'],
+    };
+    writeBody(res, 200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=3600',
+    }, Buffer.from(JSON.stringify(doc)));
+    return;
+  }
+  if (p === '/.well-known/jwks.json') {
+    // 本站令牌是数据库中的不透明令牌，不签发 JWT，因此没有可公开的签名公钥。
+    writeBody(res, 200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=3600',
+    }, Buffer.from(JSON.stringify({ keys: [] })));
+    return;
+  }
+  if (p === '/.well-known/openid-configuration') {
+    // 本站不是 OIDC 提供方（不签发 id_token），返回 JSON 指向 RFC 8414 元数据而不是软 404 HTML。
+    writeBody(res, 404, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-store',
+    }, Buffer.from(JSON.stringify({
+      error: 'not_found',
+      error_description: '未提供 OIDC 发现文档，请使用 RFC 8414 元数据',
+      oauth_authorization_server: `${base}/.well-known/oauth-authorization-server`,
+    })));
     return;
   }
 
