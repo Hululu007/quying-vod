@@ -3247,13 +3247,29 @@ async function handleRequest(req, res) {
       sendJson(res, 403, { ok: false, error: 'host not allowed' });
       return;
     }
-    // 海报缓存层（Workers）：KV 存二进制，命中直接出图，不再回源上游图床。
-    // 同一张图 token 稳定 → 缓存键稳定；30 天过期后自然回源刷新。
-    const kv = isWorkers ? (globalThis.__CF_ENV__ && globalThis.__CF_ENV__.POSTER_CACHE) : null;
-    const kvKey = kv ? `p/${crypto.createHash('sha256').update(parsed.toString()).digest('hex')}` : '';
-    if (kv) {
+    // 海报缓存层（Workers）：优先 R2（对象存储，容量/写入额度更宽松），
+    // 未绑定 R2 时退回 KV。同一张图 token 稳定 → 缓存键稳定；30 天后自然回源刷新。
+    const cfEnv = isWorkers ? (globalThis.__CF_ENV__ || {}) : {};
+    const r2 = cfEnv.POSTER_R2 || null;
+    const kv = cfEnv.POSTER_CACHE || null;
+    const cacheKey = (r2 || kv) ? `p/${crypto.createHash('sha256').update(parsed.toString()).digest('hex')}` : '';
+    if (r2) {
       try {
-        const hit = await kv.getWithMetadata(kvKey, 'arrayBuffer');
+        const obj = await r2.get(cacheKey);
+        if (obj) {
+          const cached = Buffer.from(await obj.arrayBuffer());
+          writeBody(res, 200, {
+            'Content-Type': (obj.httpMetadata && obj.httpMetadata.contentType) || 'image/jpeg',
+            'Cache-Control': 'public, max-age=2592000, immutable',
+          }, cached);
+          return;
+        }
+      } catch (error) {
+        console.warn('[poster-cache] r2 read failed:', String((error && error.message) || error));
+      }
+    } else if (kv) {
+      try {
+        const hit = await kv.getWithMetadata(cacheKey, 'arrayBuffer');
         if (hit && hit.value) {
           const cached = Buffer.from(hit.value);
           writeBody(res, 200, {
@@ -3272,10 +3288,16 @@ async function handleRequest(req, res) {
       sendJson(res, 404, { ok: false, error: 'image unavailable' });
       return;
     }
-    if (kv && r.body && r.body.length) {
+    if ((r2 || kv) && r.body && r.body.length) {
       try {
         const ab = r.body.buffer.slice(r.body.byteOffset, r.body.byteOffset + r.body.byteLength);
-        await kv.put(kvKey, ab, { expirationTtl: 2592000, metadata: { ct } });
+        if (r2) {
+          await r2.put(cacheKey, ab, {
+            httpMetadata: { contentType: ct, cacheControl: 'public, max-age=2592000' },
+          });
+        } else {
+          await kv.put(cacheKey, ab, { expirationTtl: 2592000, metadata: { ct } });
+        }
       } catch (error) {
         console.warn('[poster-cache] write failed:', String((error && error.message) || error));
       }

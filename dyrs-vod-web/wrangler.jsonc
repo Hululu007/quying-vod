@@ -11,7 +11,12 @@
   "triggers": {
     "crons": ["*/10 * * * *", "0 * * * *"]
   },
-  // 海报图床缓存：命中直接出图，避免每次回源上游；30 天后自动过期由上游图床再次兜底。
+  // 海报缓存层（当前用 KV，免费且免绑卡）。
+  // 开通 R2 后优先使用 R2：取消下面注释并执行 `wrangler deploy` 即可，server.mjs 会优先读 POSTER_R2。
+  // 步骤：控制台 R2 → 开通（需绑卡）→ `wrangler r2 bucket create quying-posters` → 放开注释。
+  // "r2_buckets": [
+  //   { "binding": "POSTER_R2", "bucket_name": "quying-posters" }
+  // ],
   "kv_namespaces": [
     { "binding": "POSTER_CACHE", "id": "972ab438c73249fbadb0f1615960f3c9" }
   ],
