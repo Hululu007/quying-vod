@@ -1558,26 +1558,6 @@
         ['GET', '/api/vod/tvbox', 'TVBox 配置 JSON（正确端点是这里，不是 /tvbox.json）', 'code（开启卡密授权时必填）'],
         ['GET', '/api.php/provide/vod', 'MacCMS 兼容入口，别名 /vod', 'ac=list|detail；t、pg、wd、ids、year'],
       ]],
-      ['后台（需登录）', [
-        ['POST', '/api/admin/login', '密码登录，写入 7 天 HttpOnly 会话', 'password'],
-        ['GET', '/api/admin/session', '查询登录状态', '—'],
-        ['POST', '/api/admin/logout', '退出登录', '—'],
-        ['GET', '/api/admin/overview', '概览统计', '—'],
-        ['GET/PUT', '/api/admin/settings', '读取/更新站点设置', 'JSON 设置字段'],
-        ['GET', '/api/admin/categories', '分类树', '—'],
-        ['GET/POST', '/api/admin/videos', '手动影片列表/新增', '—'],
-        ['DELETE', '/api/admin/videos/:id', '删除手动影片', '—'],
-        ['POST', '/api/admin/collect', '批量采集；可用采集密钥免登录调用', 'JSON 体：pages、force、token'],
-        ['GET', '/api/admin/collect/status', '采集游标与累计数量', '—'],
-        ['POST', '/api/admin/collect/token', '重新生成采集密钥', '—'],
-        ['POST', '/api/admin/password', '修改管理员密码（改完需重新登录）', '—'],
-        ['GET/POST', '/api/admin/ads', '广告列表/新增', '—'],
-        ['PUT/DELETE', '/api/admin/ads/:id', '更新/删除广告', '—'],
-        ['GET', '/api/admin/cards', '卡密分页查询', 'status、q、page、pageSize'],
-        ['POST', '/api/admin/cards/generate', '批量生成卡密', '{ count≤500, days, prefix, note }'],
-        ['GET', '/api/admin/cards/export', '导出卡密 CSV（带 BOM）', '—'],
-        ['PATCH/DELETE', '/api/admin/cards/:id', '修改卡密状态/删除', '{ status }'],
-      ]],
     ];
     const bodyRows = [];
     groups.forEach(([title, rows]) => {
