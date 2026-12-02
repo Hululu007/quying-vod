@@ -1416,7 +1416,7 @@ function listCacheKey({ pg, t, year, withPlay } = {}) {
 }
 
 const RANK_KINDS = new Set(['new', 'hot', 'score']);
-const RANK_SOURCE_PAGES = 6;
+const RANK_SOURCE_PAGES = 2;
 
 // ---- 豆瓣榜单 ----：最新/最热/高分的候选与排序来自豆瓣，再按片名精确匹配本站可播片源。
 // 豆瓣不可用（被墙/风控/结构变化）时自动回退到上游排序。
@@ -1608,11 +1608,15 @@ async function fetchRankedListUpstream(kind, pg, withPlay, year) {
   // 榜单回退要扫多页上游，串行等于把每页的排队间隔叠起来；并发着色但保持页序稳定。
   // 走厂长 detail 才有 vod_hits / vod_score，并顺手带上可播地址。
   const pageNos = Array.from({ length: RANK_SOURCE_PAGES }, (_, i) => i + 1);
-  const pages = await Promise.all(pageNos.map((p) => {
+  // ac=detail 单页耗时长且易撞 5s 截止线，每页失败后重试一次，避免整页榜单因单页抖动而空。
+  const fetchPage = async (p) => {
     const params = { ac: 'detail', pg: p };
     if (y) params.year = y;
-    return czJson(params, TTL.list).catch(() => null);
-  }));
+    let data = await czJson(params, TTL.list).catch(() => null);
+    if (!data) data = await czJson(params, TTL.list).catch(() => null);
+    return data;
+  };
+  const pages = await Promise.all(pageNos.map(fetchPage));
   for (const data of pages) {
     if (!data) continue;
     for (const item of (Array.isArray(data.list) ? data.list : [])) {
@@ -1635,7 +1639,7 @@ async function fetchRankedListUpstream(kind, pg, withPlay, year) {
   });
   const start = (page - 1) * PAGE_SIZE;
   const list = all.slice(start, start + PAGE_SIZE);
-  if (!withPlay) await hydrate(list);
+  // ac=detail 已是完整行，无需再 hydrate 重复补全。
   return {
     page,
     pagecount: Math.max(1, Math.ceil(all.length / PAGE_SIZE)),
@@ -1864,29 +1868,31 @@ async function collectChannelPool(ch) {
   };
   if (ch.kind === 'score' || ch.kind === 'praise') {
     const ac = ch.kind === 'praise' ? 'detail' : 'list';
-    for (let p = 1; p <= RANK_SOURCE_PAGES; p += 1) {
-      const data = await upstreamJson({ ac, pg: p }, TTL.list).catch(() => null);
-      if (data) push(data.list);
-    }
+    const pages = await Promise.all(Array.from({ length: RANK_SOURCE_PAGES }, (_, i) =>
+      upstreamJson({ ac, pg: i + 1 }, TTL.list).catch(() => null)
+    ));
+    for (const data of pages) push(data?.list);
   } else if (ch.kind === 'guoman') {
-    for (let p = 1; p <= 3; p += 1) {
-      const data = await upstreamJson({ ac: 'detail', t: 40, pg: p }, TTL.list).catch(() => null);
-      if (data) push(data.list);
-    }
+    const pages = await Promise.all(Array.from({ length: 3 }, (_, i) =>
+      upstreamJson({ ac: 'detail', t: 40, pg: i + 1 }, TTL.list).catch(() => null)
+    ));
+    for (const data of pages) push(data?.list);
   } else if (ch.kind === 'series') {
     const keys = ch.keywords.slice(0, 8).map((k) => normalizedTitle(k).toLowerCase());
-    for (const kw of ch.keywords.slice(0, 8)) {
-      const data = await fetchBfzySearch(kw, 1, true).catch(() => null);
-      // 上游搜索是模糊匹配，必须再按关键词过滤片名，与库内筛选口径一致。
+    const results = await Promise.all(ch.keywords.slice(0, 8).map((kw) =>
+      fetchBfzySearch(kw, 1, true).catch(() => null)
+    ));
+    for (const data of results) {
       if (data) push((data.list || []).filter((v) => {
         const name = normalizedTitle(v.vod_name || '').toLowerCase();
         return keys.some((k) => k && name.includes(k));
       }));
     }
   } else if (ch.kind === 'star') {
-    // wd 搜索仅用于缩小候选，必须再按演员字段严格过滤，标题命中不算数。
-    for (let p = 1; p <= 2; p += 1) {
-      const data = await fetchBfzySearch(ch.actor, p, true).catch(() => null);
+    const results = await Promise.all([1, 2].map((p) =>
+      fetchBfzySearch(ch.actor, p, true).catch(() => null)
+    ));
+    for (const data of results) {
       if (data) push((data.list || []).filter((v) => String(v.vod_actor || '').includes(ch.actor)));
     }
   }
