@@ -125,44 +125,6 @@
     const sep = path.includes('?') ? '&' : '?';
     return `${path}${sep}code=${encodeURIComponent(c)}&did=${deviceId()}`;
   }
-  function showCardDialog(message) {
-    return new Promise((resolve) => {
-      const overlay = document.createElement('div');
-      overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999;';
-      const box = document.createElement('div');
-      box.style.cssText = 'background:#1a1a1a;color:#eee;padding:22px;border-radius:12px;width:320px;max-width:90vw;box-shadow:0 10px 40px rgba(0,0,0,.5);';
-      const title = document.createElement('div');
-      title.textContent = '授权卡密';
-      title.style.cssText = 'font-size:16px;font-weight:600;margin-bottom:8px;';
-      const msg = document.createElement('div');
-      msg.textContent = message || '请输入授权卡密以访问片库';
-      msg.style.cssText = 'font-size:13px;color:#999;margin-bottom:12px;';
-      const input = document.createElement('input');
-      input.type = 'password';
-      input.placeholder = 'QY-XXXX-XXXX-XXXX';
-      input.value = cardCode();
-      input.style.cssText = 'width:100%;box-sizing:border-box;padding:10px;border:1px solid #333;border-radius:8px;background:#111;color:#eee;font-size:14px;';
-      const btns = document.createElement('div');
-      btns.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:14px;';
-      const cancel = document.createElement('button');
-      cancel.textContent = '取消';
-      cancel.style.cssText = 'padding:8px 14px;border:1px solid #333;background:transparent;color:#ccc;border-radius:8px;cursor:pointer;';
-      const ok = document.createElement('button');
-      ok.textContent = '确定';
-      ok.style.cssText = 'padding:8px 14px;border:none;background:#4a9eff;color:#fff;border-radius:8px;cursor:pointer;';
-      const close = (val) => { overlay.remove(); resolve(val); };
-      cancel.onclick = () => close(null);
-      ok.onclick = () => close(input.value.trim());
-      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') close(input.value.trim()); if (e.key === 'Escape') close(null); });
-      overlay.addEventListener('click', (e) => { if (e.target === overlay) close(null); });
-      btns.appendChild(cancel); btns.appendChild(ok);
-      box.appendChild(title); box.appendChild(msg); box.appendChild(input); box.appendChild(btns);
-      overlay.appendChild(box);
-      document.body.appendChild(overlay);
-      setTimeout(() => input.focus(), 0);
-    });
-  }
-
   async function api(path, opts = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), opts.timeout || 30000);
@@ -176,14 +138,9 @@
       const text = await res.text();
       let data = null;
       try { data = JSON.parse(text); } catch { /* non-json */ }
-      // 授权模式下接口返回 401：弹框让用户输入卡密后重试一次
-      if (res.status === 401 && !opts._retried) {
-        const c = await showCardDialog('访问需要授权卡密，请输入：');
-        if (c) {
-          try { localStorage.setItem(CARD_KEY, c); } catch {}
-          clearTimeout(timer);
-          return api(path, { ...opts, _retried: true });
-        }
+      // 授权模式下前台不提供卡密输入入口：未授权时直接提示使用授权链接。
+      if (res.status === 401) {
+        throw new Error('本站需要授权访问：请使用带 ?code= 的授权链接打开，或联系管理员获取卡密');
       }
       if (!res.ok || (data && data.ok === false)) {
         const msg = (data && data.error) || (data && data.msg) || `HTTP ${res.status}`;
@@ -1532,7 +1489,7 @@
     // 非授权模式不携带卡密，避免配置地址里暴露卡密
     const card = site.requireCard ? cardCode() : '';
     if (site.requireCard && !card) {
-      panel.appendChild(el('div', { class: 'banner warn', style: 'margin-bottom:10px' }, '未检测到授权卡密：请先点击右上角「授权」输入卡密，否则配置地址无法加载片库。'));
+      panel.appendChild(el('div', { class: 'banner warn', style: 'margin-bottom:10px' }, '未检测到授权卡密：请通过带 ?code= 的授权链接打开本站，否则配置地址无法加载片库。'));
     }
     const row = el('div', { class: 'copy-row' });
     const cfgUrl = `${location.origin}/api/vod/tvbox${card ? '?code=' + encodeURIComponent(card) : ''}`;
@@ -1700,45 +1657,6 @@
   });
 
   // ---- boot ----
-  function injectCardButton() {
-    // 仅授权模式（REQUIRE_CARD=1）才展示「授权」入口
-    if (!site.requireCard) return;
-    const nav = document.querySelector('nav.nav');
-    if (!nav) return;
-    const a = document.createElement('a');
-    a.href = '#';
-    a.className = 'nav-link';
-    a.id = 'cardNavBtn';
-    a.textContent = cardCode() ? '授权 ✓' : '授权';
-    a.addEventListener('click', async (e) => {
-      e.preventDefault();
-      const c = await showCardDialog(cardCode() ? '更新授权卡密（留空并确定可清除）：' : '请输入授权卡密以访问片库：');
-      if (c != null) {
-        if (c) {
-          // 先校验卡密再写入本地，避免错误卡密导致刷新后仍然 401
-          try {
-            const res = await fetch(`/api/card/verify?code=${encodeURIComponent(c)}`);
-            const v = await res.json();
-            if (!v || !v.valid) {
-              alert(`卡密无效：${(v && v.reason) || '请检查后重试'}`);
-              return;
-            }
-          } catch {
-            alert('卡密校验失败，请检查网络后重试');
-            return;
-          }
-          try { localStorage.setItem(CARD_KEY, c); } catch {}
-          a.textContent = '授权 ✓';
-          alert('激活成功，请刷新浏览器！');
-        } else {
-          try { localStorage.removeItem(CARD_KEY); } catch {}
-          a.textContent = '授权';
-        }
-      }
-    });
-    nav.appendChild(a);
-  }
-
   async function boot() {
     // URL 带 ?code= 时落地到本地，便于分享带授权的链接；
     // 落地后立即从地址栏/浏览器历史中抹掉卡密，避免截屏与分享时泄露。
@@ -1756,7 +1674,6 @@
       const conf = await api('/api/site');
       site = { ...site, ...conf };
     } catch { /* 使用默认站点配置 */ }
-    injectCardButton();
     document.title = `${site.name} · 影视直播`;
     const nameEl = document.querySelector('.brand-text h1');
     const subEl = document.querySelector('.brand-text .subtitle');
