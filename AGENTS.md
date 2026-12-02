@@ -26,6 +26,7 @@
 - `/api/vod/tvbox`：TVBox 配置，线上正确端点（不是 `/tvbox.json`）
 - `/api/site`、`/api/ads?slot=carousel|nav`：前台站点配置与广告位
 - `/api/auth/register|login|logout|renew`、`/api/auth/me`：账号注册/登录/登出/续期；注册需邮箱验证（Resend 发信），`POST /api/auth/verify-email`（6 位验证码）或 `GET /api/auth/verify-email?token=`（一键链接）完成验证，`POST /api/auth/resend-verification` 重发；网页用 HttpOnly Cookie `qy_auth`，TVBox 用 `?token=`、`X-Auth-Token` 或 `Authorization: Bearer`；鉴权顺序 `?token=` → `X-Auth-Token` → Bearer → `qy_auth` Cookie
+- `/api/auth/oauth/providers`：返回 Google / GitHub 是否已配置；`/api/auth/oauth/<provider>/start|callback`：第三方一键登录授权与回调（state 校验，仅登录已有账号）
 - `/api/card/verify?code=`：激活码有效性查询（只查不核销）；卡密仅用于注册/续期激活
 - `/api/health`：健康检查
 
@@ -63,6 +64,10 @@
 - `LEGACY_CARD_AUTH`：默认 `1`，允许旧 `?code=` 卡密过渡访问；存量客户端全部换成 `?token=` 后可设 `0`
 - `AUTH_TOKEN_TTL_DAYS`：账号 token 有效期天数，默认 180
 - `EMAIL_VERIFY`：默认开启；设 `0` 关闭注册邮箱验证（仅本地调试/应急）
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`：Google OAuth 客户端（Worker secret）；两者都配置后登录弹窗显示「Google 一键登录」，回调地址为 `<站点>/api/auth/oauth/google/callback`
+- `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`：GitHub OAuth App（Worker secret）；回调地址为 `<站点>/api/auth/oauth/github/callback`
+- `OAUTH_BASE_URL`：OAuth 回调站点覆盖，默认取 `PUBLIC_URL` 或请求 Host；反向代理域名不一致时使用
+- 第三方登录只匹配已有账号（身份绑定或邮箱一致），不会自动建号；未注册邮箱提示先用激活码注册
 - `DNSHE_TOKEN`：DNSHE 邮箱（mail.v.cd）OpenAPI Token（Worker secret），与 `DNSHE_MAILBOX_ID` 同时配置后作为首选发信通道
 - `DNSHE_MAILBOX_ID`：DNSHE 发信邮箱的 mailboxId，如 `mbx_...`；免费域名无法在 Resend 验证时用它发信
 - `RESEND_API_KEY`：Resend 邮件服务 API Key（Worker secret），DNSHE 未配置时兜底；两者都缺时线上注册返回 503

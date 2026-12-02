@@ -135,6 +135,15 @@ const RESEND_FROM = String(ENV.RESEND_FROM || '').trim() || '趣影 <no-reply@qu
 // DNSHE 邮箱（mail.v.cd）OpenAPI：免费域名无法在 Resend 验证时的发信通道，优先级高于 Resend。
 const DNSHE_TOKEN = String(ENV.DNSHE_TOKEN || '').trim();
 const DNSHE_MAILBOX_ID = String(ENV.DNSHE_MAILBOX_ID || '').trim();
+// 第三方一键登录（Google / GitHub OAuth）：客户端密钥都配置后才在前端显示入口。
+// 回调地址固定为 <站点>/api/auth/oauth/<provider>/callback，需与 OAuth 应用登记的一致；
+// OAUTH_BASE_URL 可在反向代理域名与 PUBLIC_URL 不一致时覆盖。
+const OAUTH_BASE_URL = String(ENV.OAUTH_BASE_URL || '').replace(/\/+$/, '');
+const GOOGLE_CLIENT_ID = String(ENV.GOOGLE_CLIENT_ID || '').trim();
+const GOOGLE_CLIENT_SECRET = String(ENV.GOOGLE_CLIENT_SECRET || '').trim();
+const GITHUB_CLIENT_ID = String(ENV.GITHUB_CLIENT_ID || '').trim();
+const GITHUB_CLIENT_SECRET = String(ENV.GITHUB_CLIENT_SECRET || '').trim();
+const OAUTH_STATE_COOKIE = 'qy_oauth';
 const EMAIL_VERIFY_TTL_MS = Math.max(5, Number(ENV.EMAIL_VERIFY_TTL_MIN) || 30) * 60000;
 // 本地开发无邮件服务时，把验证码/链接回显到响应，便于自测；Workers 永不开。
 const EMAIL_DEV_ECHO = !isWorkers && ENV.EMAIL_VERIFY_DEV_ECHO === '1';
@@ -2562,6 +2571,194 @@ function authCookie(req, value, maxAge) {
   return `${AUTH_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax${secureCookie(req) ? '; Secure' : ''}; Max-Age=${maxAge}`;
 }
 
+// ---- 第三方 OAuth 登录 ----
+function oauthProviders() {
+  return {
+    google: Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET),
+    github: Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET),
+  };
+}
+
+function oauthBase(req) {
+  return OAUTH_BASE_URL || publicBase(req);
+}
+
+function oauthRedirectUri(req, provider) {
+  return `${oauthBase(req)}/api/auth/oauth/${provider}/callback`;
+}
+
+function oauthStateCookie(req, value, maxAge) {
+  return `${OAUTH_STATE_COOKIE}=${value}; Path=/api/auth/oauth; HttpOnly; SameSite=Lax${secureCookie(req) ? '; Secure' : ''}; Max-Age=${maxAge}`;
+}
+
+function oauthRedirect(res, location) {
+  res.writeHead(302, { Location: location, 'Cache-Control': 'no-store' });
+  res.end();
+}
+
+async function fetchOAuthJson(target, options = {}, timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(target, { ...options, signal: controller.signal });
+    const body = await response.text();
+    let data = null;
+    try { data = JSON.parse(body); } catch { /* 非 JSON 响应 */ }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return data || {};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 走一遍 provider 的授权码换 token 与用户信息接口，返回统一身份。
+async function fetchOAuthIdentity(provider, code, redirectUri) {
+  if (provider === 'google') {
+    const token = await fetchOAuthJson('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: new URLSearchParams({
+        code,
+        client_id: GOOGLE_CLIENT_ID,
+        client_secret: GOOGLE_CLIENT_SECRET,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      }).toString(),
+    });
+    if (!token.access_token) throw new Error('google token missing');
+    const user = await fetchOAuthJson('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${token.access_token}`, Accept: 'application/json' },
+    });
+    return {
+      subject: String(user.sub || ''),
+      email: String(user.email || ''),
+      emailVerified: user.email_verified === true,
+      name: String(user.name || ''),
+    };
+  }
+  const token = await fetchOAuthJson('https://github.com/login/oauth/access_token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: new URLSearchParams({
+      code,
+      client_id: GITHUB_CLIENT_ID,
+      client_secret: GITHUB_CLIENT_SECRET,
+      redirect_uri: redirectUri,
+    }).toString(),
+  });
+  if (!token.access_token) throw new Error('github token missing');
+  const user = await fetchOAuthJson('https://api.github.com/user', {
+    headers: { Authorization: `Bearer ${token.access_token}`, Accept: 'application/vnd.github+json', 'User-Agent': UA },
+  });
+  let email = String(user.email || '');
+  let emailVerified = false;
+  if (!email) {
+    const emails = await fetchOAuthJson('https://api.github.com/user/emails', {
+      headers: { Authorization: `Bearer ${token.access_token}`, Accept: 'application/vnd.github+json', 'User-Agent': UA },
+    });
+    const list = Array.isArray(emails) ? emails : [];
+    const primary = list.find((item) => item.primary && item.verified) || list.find((item) => item.verified);
+    if (primary) { email = String(primary.email || ''); emailVerified = true; }
+  } else {
+    // /user 的公开邮箱不保证已验证，统一以 emails 接口为准。
+    try {
+      const emails = await fetchOAuthJson('https://api.github.com/user/emails', {
+        headers: { Authorization: `Bearer ${token.access_token}`, Accept: 'application/vnd.github+json', 'User-Agent': UA },
+      });
+      const list = Array.isArray(emails) ? emails : [];
+      const match = list.find((item) => String(item.email || '').toLowerCase() === email.toLowerCase());
+      emailVerified = Boolean(match && match.verified);
+    } catch { emailVerified = false; }
+  }
+  return {
+    subject: String(user.id || ''),
+    email,
+    emailVerified,
+    name: String(user.name || user.login || ''),
+  };
+}
+
+// OAuth start / callback。所有失败都 302 回首页并带错误码，前端统一提示。
+async function handleOAuthFlow(req, res, url, provider, action) {
+  const providers = oauthProviders();
+  if (!providers[provider]) {
+    oauthRedirect(res, '/?oauth_error=not_configured');
+    return;
+  }
+  if (action === 'start') {
+    const state = crypto.randomBytes(24).toString('hex');
+    const authorization = provider === 'google'
+      ? `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
+        client_id: GOOGLE_CLIENT_ID,
+        redirect_uri: oauthRedirectUri(req, provider),
+        response_type: 'code',
+        scope: 'openid email profile',
+        state,
+        prompt: 'select_account',
+      })}`
+      : `https://github.com/login/oauth/authorize?${new URLSearchParams({
+        client_id: GITHUB_CLIENT_ID,
+        redirect_uri: oauthRedirectUri(req, provider),
+        scope: 'read:user user:email',
+        state,
+      })}`;
+    res.writeHead(302, {
+      Location: authorization,
+      'Set-Cookie': oauthStateCookie(req, `${provider}:${state}`, 600),
+      'Cache-Control': 'no-store',
+    });
+    res.end();
+    return;
+  }
+
+  // callback：校验 state，防止登录 CSRF。
+  const cookie = parseCookies(req)[OAUTH_STATE_COOKIE] || '';
+  const given = String(url.searchParams.get('state') || '');
+  const expected = cookie.startsWith(`${provider}:`) ? cookie.slice(provider.length + 1) : '';
+  res.setHeader('Set-Cookie', oauthStateCookie(req, '', 0));
+  if (!expected || !given || !safeEqual(expected, given)) {
+    oauthRedirect(res, '/?oauth_error=state');
+    return;
+  }
+  if (url.searchParams.get('error')) {
+    oauthRedirect(res, '/?oauth_error=denied');
+    return;
+  }
+  const code = String(url.searchParams.get('code') || '');
+  if (!code) {
+    oauthRedirect(res, '/?oauth_error=failed');
+    return;
+  }
+  try {
+    const identity = await fetchOAuthIdentity(provider, code, oauthRedirectUri(req, provider));
+    if (!identity.subject) throw new Error('missing subject');
+    if (!identity.email || !identity.emailVerified) {
+      oauthRedirect(res, '/?oauth_error=no_email');
+      return;
+    }
+    const result = await STORES.adminStore.loginOAuthAccount({
+      provider,
+      subject: identity.subject,
+      email: identity.email,
+      emailVerified: true,
+      name: identity.name,
+      ua: String(req.headers['user-agent'] || ''),
+      ip: clientIp(req),
+    });
+    res.writeHead(302, {
+      Location: '/?oauth=ok',
+      'Set-Cookie': authCookie(req, result.token, AUTH_COOKIE_MAX_AGE),
+      'Cache-Control': 'no-store',
+    });
+    res.end();
+  } catch (error) {
+    console.warn(`[quying] oauth ${provider} failed: ${error && error.message}`);
+    const code = (error && error.code) || '';
+    const known = ['OAUTH_NO_ACCOUNT', 'OAUTH_NOT_ACTIVATED', 'OAUTH_DISABLED'].includes(code);
+    oauthRedirect(res, `/?oauth_error=${known ? code.slice(6).toLowerCase() : 'failed'}`);
+  }
+}
+
 // 只回显短的业务校验信息；SQL/驱动细节不外泄到前端。
 function adminErrorText(error) {
   const raw = String((error && error.message) || '').trim();
@@ -2648,6 +2845,17 @@ async function handleAccountAuth(req, res, p, url) {
     return true;
   }
   const meta = { ua: String(req.headers['user-agent'] || ''), ip: clientIp(req) };
+
+  // 第三方一键登录：前端据此决定是否展示 Google / GitHub 入口。
+  if (p === '/api/auth/oauth/providers' && method === 'GET') {
+    sendJson(res, 200, { ok: true, providers: oauthProviders() });
+    return true;
+  }
+  const oauthMatch = p.match(/^\/api\/auth\/oauth\/(google|github)\/(start|callback)$/);
+  if (oauthMatch) {
+    await handleOAuthFlow(req, res, url, oauthMatch[1], oauthMatch[2]);
+    return true;
+  }
 
   // 邮件里的一键验证链接：验证成功后下发会话 Cookie 并跳回首页。
   if (p === '/api/auth/verify-email' && method === 'GET') {

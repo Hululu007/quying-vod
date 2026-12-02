@@ -9,7 +9,7 @@ const ADMIN_METHODS = [
   'listAds', 'publicAds', 'createAd', 'updateAd', 'deleteAd',
   'generateCards', 'listCards', 'exportCards', 'setCardStatus', 'deleteCard',
   'verifyCard', 'overview',
-  'registerAccount', 'loginAccount', 'renewAccount', 'accountFromToken', 'destroyAuthToken',
+  'registerAccount', 'loginAccount', 'loginOAuthAccount', 'renewAccount', 'accountFromToken', 'destroyAuthToken',
   'getAccount', 'listAccounts', 'createAccount', 'updateAccount', 'deleteAccount', 'exportAccounts',
   'resendEmailVerification', 'findPendingByEmail', 'verifyEmailByToken', 'verifyEmailByCode',
   '_legacyCardValid',

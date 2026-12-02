@@ -199,6 +199,15 @@ export class AdminStore {
         ip TEXT NOT NULL DEFAULT ''
       );
       CREATE INDEX IF NOT EXISTS idx_account_tokens_account ON account_tokens (account_id);
+      CREATE TABLE IF NOT EXISTS account_oauth (
+        provider TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        account_id INTEGER NOT NULL,
+        email TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (provider, subject)
+      );
+      CREATE INDEX IF NOT EXISTS idx_account_oauth_account ON account_oauth (account_id);
       CREATE TABLE IF NOT EXISTS card_devices (
         code TEXT NOT NULL,
         device_id TEXT NOT NULL,
@@ -579,6 +588,52 @@ export class AdminStore {
       throw error;
     }
     if (!accountUsable(row)) throw new Error('账号未激活或已过期，请使用激活码续期');
+    this.db.prepare('UPDATE accounts SET last_login_at=? WHERE id=?').run(now(), row.id);
+    return { account: this.getAccount(row.id), token: this._issueToken(row.id, { ua, ip }) };
+  }
+
+  // 第三方登录：仅允许已存在（身份已绑定或邮箱匹配）的账号，不自动建号。
+  loginOAuthAccount({ provider, subject, email, emailVerified = false, ua, ip } = {}) {
+    const prov = /^(google|github)$/.test(String(provider)) ? String(provider) : '';
+    const sub = str(subject, 128);
+    if (!prov || !sub) throw new Error('第三方账号信息不完整');
+    const emailValue = emailVerified ? normalizeEmail(email) : '';
+    let row = this.db.prepare(
+      `SELECT a.* FROM account_oauth o JOIN accounts a ON a.id = o.account_id
+       WHERE o.provider = ? AND o.subject = ?`,
+    ).get(prov, sub);
+    if (!row) {
+      if (!emailValue) {
+        const error = new Error('第三方账号未提供已验证邮箱');
+        error.code = 'OAUTH_NO_EMAIL';
+        throw error;
+      }
+      row = this.db.prepare('SELECT * FROM accounts WHERE email_key = ?').get(emailValue);
+      if (!row) {
+        const error = new Error('该邮箱还没有趣影账号，请先用激活码注册');
+        error.code = 'OAUTH_NO_ACCOUNT';
+        throw error;
+      }
+      this.db.prepare(`INSERT OR IGNORE INTO account_oauth
+        (provider, subject, account_id, email, created_at) VALUES (?, ?, ?, ?, ?)`)
+        .run(prov, sub, Number(row.id), emailValue, now());
+    }
+    if (row.status === 'disabled') {
+      const error = new Error('账号已停用');
+      error.code = 'OAUTH_DISABLED';
+      throw error;
+    }
+    // 第三方已证明邮箱归属：同邮箱的 pending 账号直接完成邮箱验证。
+    if (row.status === 'pending' || (row.email && Number(row.email_verified) !== 1)) {
+      this.db.prepare(`UPDATE accounts SET status='active', email_verified=1, email_token=NULL,
+        email_code=NULL, email_expires=NULL, email_attempts=0 WHERE id=?`).run(Number(row.id));
+      row = this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(Number(row.id));
+    }
+    if (!accountUsable(row)) {
+      const error = new Error('账号未激活或已过期，请使用激活码续期');
+      error.code = 'OAUTH_NOT_ACTIVATED';
+      throw error;
+    }
     this.db.prepare('UPDATE accounts SET last_login_at=? WHERE id=?').run(now(), row.id);
     return { account: this.getAccount(row.id), token: this._issueToken(row.id, { ua, ip }) };
   }

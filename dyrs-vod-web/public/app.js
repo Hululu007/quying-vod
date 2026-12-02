@@ -89,6 +89,30 @@
 
   // ---- 账号：HttpOnly Cookie 会话 + 登录/注册弹窗 ----
   let auth = null;
+  // 第三方登录入口开关：由服务端 /api/auth/oauth/providers 决定，未配置时隐藏按钮。
+  let oauthConfig = { google: false, github: false };
+
+  async function refreshOAuthProviders() {
+    try {
+      const res = await fetch('/api/auth/oauth/providers', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.ok && data.providers) {
+        oauthConfig = { google: Boolean(data.providers.google), github: Boolean(data.providers.github) };
+      }
+    } catch { /* 忽略：未配置或离线时只保留账号密码登录 */ }
+  }
+
+  const OAUTH_ERRORS = {
+    not_configured: '该登录方式尚未配置',
+    state: '授权状态已过期，请重新发起登录',
+    denied: '你取消了授权',
+    no_email: '第三方账号未提供已验证邮箱',
+    no_account: '该邮箱还没有趣影账号，请先用激活码注册',
+    not_activated: '账号未激活或已过期，请使用激活码续期',
+    disabled: '账号已停用',
+    failed: '第三方登录失败，请稍后重试',
+  };
 
   // 展示时把 token 替换为「授权令牌」，复制/请求仍使用真实值。
   function authPlaceholderText(text) {
@@ -137,8 +161,11 @@
       let data = null;
       try { data = JSON.parse(text); } catch { /* non-json */ }
       if (res.status === 401) {
-        openAuthModal('login');
-        throw new Error('请先登录账号');
+        // 首页/推荐接口在未登录时静默失败，避免一进站就弹登录框；显式操作仍会弹窗。
+        if (!opts.silent401) openAuthModal('login');
+        const error = new Error('请先登录账号');
+        error.code = 'AUTH_REQUIRED';
+        throw error;
       }
       if (!res.ok || (data && data.ok === false)) {
         const msg = (data && data.error) || (data && data.msg) || `HTTP ${res.status}`;
@@ -412,7 +439,7 @@
     }
     if (!items.length) {
       try {
-        const data = await api('/api/vod/list?pg=1');
+        const data = await api('/api/vod/list?pg=1', { silent401: true });
         items = (data.list || []).slice(0, 5).map((v) => ({
           title: v.vod_name,
           desc: [v.type_name, v.vod_year, v.vod_area].filter(Boolean).join(' · '),
@@ -505,7 +532,7 @@
       const path = params && params.section
         ? `/api/vod/kan?section=${encodeURIComponent(params.section)}&limit=${encodeURIComponent(params.limit || 12)}`
         : `/api/vod/list?${new URLSearchParams({ pg: '1', ...params }).toString()}`;
-      const data = await api(path);
+      const data = await api(path, { silent401: true });
       const list = (Array.isArray(data.list) ? data.list : []).slice(0, 12);
       if (!list.length) { wrap.remove(); return; }
       clear(grid);
@@ -521,7 +548,7 @@
     const wrap = el('section', { class: 'portal-section channel-preview' });
     host.appendChild(wrap);
     try {
-      const data = await api('/api/vod/channels');
+      const data = await api('/api/vod/channels', { silent401: true });
       const list = (Array.isArray(data.list) ? data.list : []).slice(0, 8);
       if (!list.length) { wrap.remove(); return; }
       clear(wrap);
@@ -545,34 +572,184 @@
     }
   }
 
+  // ---- 首页落地页 ----
+  function homeHero() {
+    const tvboxBase = `${location.origin}/api/vod/tvbox`;
+    const cfgUrl = auth && auth.token ? `${tvboxBase}?token=${encodeURIComponent(auth.token)}` : tvboxBase;
+    const shown = auth ? authPlaceholderText(cfgUrl) : `${tvboxBase}?token=你的账号令牌`;
+    const copyBtn = el('button', {
+      class: 'install-copy',
+      onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(cfgUrl);
+          copyBtn.textContent = '已复制 ✓';
+          setTimeout(() => { copyBtn.textContent = '复制'; }, 1600);
+        } catch { copyBtn.textContent = '复制失败'; }
+      },
+    }, '复制');
+    const searchInput = el('input', {
+      type: 'text',
+      placeholder: '搜电影、剧集、综艺、动漫…',
+      onkeydown: (e) => { if (e.key === 'Enter') runHeroSearch(searchInput); },
+    });
+    return el('section', { class: 'landing' }, [
+      el('div', { class: 'landing-hero' }, [
+        el('span', { class: 'eyebrow' }, '公开片库聚合 · 即搜即看'),
+        el('h1', {}, [
+          el('span', { class: 'model' }, site.name || '趣影'),
+          el('span', { class: 'claim' }, '好片，即搜即看'),
+        ]),
+        el('p', { class: 'lede' }, '聚合厂长资源与暴风影库的公开接口：电影、剧集、综艺、动漫、短剧与电视直播，一个入口全部直达。浏览器打开就能看，也能接入 TVBox / 影视仓。'),
+        el('div', { class: 'hero-search' }, [
+          searchInput,
+          el('button', { class: 'btn btn-lg', onclick: () => runHeroSearch(searchInput) }, '搜索'),
+        ]),
+        el('div', { class: 'cta-row' }, [
+          el('button', { class: 'btn btn-lg', onclick: () => document.getElementById('library')?.scrollIntoView({ behavior: 'smooth' }) }, '开始观影'),
+          el('button', { class: 'btn btn-lg ghost', onclick: () => { if (auth) openAccountModal(); else openAuthModal('register'); } }, auth ? '我的账号' : '注册 / 登录'),
+          el('button', { class: 'btn btn-lg ghost', onclick: () => setView('docs') }, 'API 文档'),
+        ]),
+        el('p', { class: 'landing-note' }, auth ? `已登录：${auth.username}` : '无需安装，浏览器直接播放；片库需要有效账号令牌。'),
+        el('div', { class: 'install-stub' }, [
+          el('div', { class: 'install-head' }, [
+            el('span', {}, '用一条链接接入 TVBox / 影视仓'),
+            el('span', {}, auth ? '已带账号令牌' : '登录后自动带上令牌'),
+          ]),
+          el('div', { class: 'install-cmd' }, [el('span', { class: 'prompt' }, '>'), el('code', {}, shown), copyBtn]),
+        ]),
+      ]),
+    ]);
+  }
+
+  function runHeroSearch(input) {
+    state.q = input.value.trim();
+    if (state.q) setView('search');
+  }
+
+  function homeTileBand() {
+    const tiles = [
+      ['TVBox / 影视仓', '复制配置地址，粘贴到播放器的「配置地址」即可。'],
+      ['MacCMS JSON', '兼容 /api.php/provide/vod，标准采集协议。'],
+      ['M3U8 直链', '/play.m3u8 实时解析，短时有效、不入库。'],
+      ['M3U 直播源', '/live.m3u 输出完整频道清单，可导入播放器。'],
+      ['网页播放', '浏览器直接播放，自动切换可用线路。'],
+      ['账号令牌', '?token=、X-Auth-Token 或 Bearer 均可携带。'],
+    ];
+    return el('section', { class: 'band' }, [
+      el('div', { class: 'band-head' }, [
+        el('div', {}, [
+          el('h2', {}, '在你已有的播放器里使用它。'),
+          el('p', {}, '本站输出标准 TVBox / MacCMS 兼容接口，不绑定客户端。'),
+        ]),
+        el('button', { class: 'btn ghost', onclick: () => setView('tvbox') }, '配置 TVBox'),
+      ]),
+      el('div', { class: 'tile-grid' }, tiles.map(([title, desc]) => el('div', { class: 'tile' }, [
+        el('b', {}, title),
+        el('small', {}, desc),
+      ]))),
+    ]);
+  }
+
+  function homeChapters() {
+    const rows = [
+      {
+        no: '01', label: '片库',
+        title: '两个片源，一个片库。',
+        desc: '厂长资源为主源，暴风影库作元数据兜底；分类、年份、榜单与关键词搜索都走同一套接口。',
+        items: ['电影 / 电视剧 / 综艺 / 动漫 / 短剧 / 体育', '分类、年份与「最新 / 最热 / 高分」榜单', '搜索结果与首页推荐同步更新'],
+        code: 'GET /api/vod/list?t=1&pg=1\nGET /api/vod/search?wd=庆余年\nGET /api/vod/detail?ids=cz-12345',
+      },
+      {
+        no: '02', label: '播放',
+        title: '点开就播，不用等解析。',
+        desc: '播放地址实时取自采集接口的直链 m3u8，浏览器多线路自动切换；服务端只做 302，不转存任何影片文件。',
+        items: ['多播放线路，失败自动切换', '直链 m3u8，短时有效', '播放地址实时解析、不落库'],
+        code: 'GET /play.m3u8?id=cz-12345&p=0\n→ 302 到上游 m3u8 地址',
+      },
+      {
+        no: '03', label: '直播',
+        title: '央视、卫视与地方台。',
+        desc: '聚合多份公开 M3U 清单，同名频道自动合并多线路；快照缓存 24 小时并落库，冷启动也能快速返回。',
+        items: ['央视 / 卫视 / 地方台 / 港澳台', '同名频道多线路合并', '可导出 M3U 导入任意播放器'],
+        code: 'GET /live.m3u\nGET /api/live/channels?group=卫视&size=20',
+      },
+      {
+        no: '04', label: '接入',
+        title: '一行配置，处处可用。',
+        desc: 'TVBox、影视仓等兼容 MacCMS 的播放器直接填配置地址；也可以按 API 文档自己接入。',
+        items: ['TVBox 配置：/api/vod/tvbox', 'TVBox 用 ?token=，网页用登录 Cookie', '公开接口均返回 JSON'],
+        code: 'GET /api/vod/tvbox?token=<账号令牌>\nGET /api.php/provide/vod?ac=list',
+      },
+    ];
+    const wrap = el('section', { class: 'band chapters' }, [
+      el('div', { class: 'band-head' }, [
+        el('div', {}, [
+          el('h2', {}, '从搜片到播放，四步之内。'),
+          el('p', {}, '片库、播放、直播和接入，都在同一套接口上。'),
+        ]),
+      ]),
+    ]);
+    rows.forEach((row, i) => {
+      wrap.appendChild(el('div', { class: 'chapter' + (i % 2 ? ' flip' : '') }, [
+        el('div', { class: 'chapter-copy' }, [
+          el('div', { class: 'lvl' }, [el('b', {}, row.no), row.label]),
+          el('h2', {}, row.title),
+          el('p', {}, row.desc),
+          el('ul', {}, row.items.map((t) => el('li', {}, t))),
+        ]),
+        el('pre', { class: 'chapter-code' }, row.code),
+      ]));
+    });
+    return wrap;
+  }
+
+  function homeFaq() {
+    const items = [
+      ['需要付费吗？', '片库与播放需要有效的账号令牌。注册需要一个激活码，按注册页提示填写即可，有效期以账号信息为准。'],
+      ['怎么在 TVBox / 影视仓里使用？', '打开「TVBox」页面复制带令牌的配置地址，粘贴到播放器的配置地址栏，保存后即可加载趣影点播与直播源。'],
+      ['支持哪些设备？', '任何能打开网页的浏览器都可以直接观看；电视与盒子可用 TVBox、影视仓等兼容 MacCMS 的播放器，直播还能导出 M3U 给任意播放器。'],
+      ['播放不了怎么办？', '先切换其他播放线路重试；如果所有线路都失败，页面会提示「所有播放源暂不可用」，通常是上游临时故障，稍后再试。'],
+      ['QQ 邮箱点验证链接被拦截？', '这是 QQ / 腾讯对外链的安全提示，不是站点故障。回到注册页直接输入邮件里的 6 位验证码即可完成验证。'],
+      ['影片数据存在站内吗？', '不存。本站只聚合公开接口的元数据与播放源信息，不保存任何影片文件；海报按需走同源代理。'],
+    ];
+    return el('section', { class: 'band' }, [
+      el('div', { class: 'band-head' }, [
+        el('div', {}, [
+          el('h2', {}, '常见问题。'),
+          el('p', {}, '没找到答案？可以到 API 文档查看接口说明。'),
+        ]),
+        el('button', { class: 'btn ghost', onclick: () => setView('docs') }, '查看文档'),
+      ]),
+      el('div', { class: 'faq' }, items.map(([q, a]) => el('details', {}, [
+        el('summary', {}, q),
+        el('div', { class: 'faq-body' }, a),
+      ]))),
+    ]);
+  }
+
+  function homeCta() {
+    return el('section', { class: 'cta-band' }, [
+      el('h2', {}, '现在开始，找一部想看的。'),
+      el('p', {}, '搜索片名，或直接进入片库按分类浏览。登录后即可解锁全部片库与直播。'),
+      el('div', { class: 'cta-row center' }, [
+        el('button', { class: 'btn btn-lg', onclick: () => document.getElementById('library')?.scrollIntoView({ behavior: 'smooth' }) }, '进入片库'),
+        el('button', { class: 'btn btn-lg ghost', onclick: () => { if (auth) openAccountModal(); else openAuthModal('register'); } }, auth ? '我的账号' : '注册 / 登录'),
+      ]),
+    ]);
+  }
+
   function renderHome() {
     clear(app);
     if (playbackFailed) app.appendChild(banner('err', '所有播放源暂不可用，已返回首页。'));
     if (site.notice) app.appendChild(banner('warn', site.notice));
 
-    const heroHost = el('div', { id: 'heroCarousel', class: 'hero-carousel' });
+    app.appendChild(homeHero());
+
+    const heroHost = el('div', { id: 'heroCarousel', class: 'hero-carousel showcase' });
     app.appendChild(heroHost);
     loadHero(heroHost);
 
-    app.appendChild(el('div', { class: 'search-strip' }, [
-      el('div', { class: 'search-box' }, [
-        el('input', { type: 'text', placeholder: '搜索影片名称，回车搜索…', id: 'heroSearch', onkeydown: (e) => { if (e.key === 'Enter') { state.q = e.target.value.trim(); setView('search'); } } }),
-        el('button', { class: 'btn', onclick: () => { state.q = document.getElementById('heroSearch').value.trim(); setView('search'); } }, '搜索'),
-      ]),
-    ]));
-
-    app.appendChild(el('div', { class: 'cat-panel' }, [
-      el('div', { class: 'cat-panel-head' }, [
-        el('span', { class: 'cat-panel-title' }, '全部片库'),
-        el('span', { class: 'filter-hint', id: 'filterHint' }, filterSummary()),
-      ]),
-      el('div', { id: 'catNavHost' }, [categoryNav(), yearPills(), rankPills()]),
-    ]));
-
-    const listWrap = el('div', { id: 'listWrap' });
-    app.appendChild(listWrap);
-    app.appendChild(el('div', { id: 'pagerHost' }));
-    loadListInto(listWrap);
+    app.appendChild(homeTileBand());
 
     const portalHost = el('div', { id: 'portalHost' });
     app.appendChild(portalHost);
@@ -582,6 +759,53 @@
     loadPortalSection('综艺推荐', '热门综艺推荐', { section: 'variety', limit: 12 });
     loadPortalSection('动漫推荐', '热门动漫推荐', { section: 'anime', limit: 12 });
     loadChannelPreview();
+
+    app.appendChild(homeChapters());
+
+    const library = el('section', { class: 'library', id: 'library' }, [
+      el('div', { class: 'band-head' }, [
+        el('div', {}, [
+          el('h2', {}, '全部片库。'),
+          el('p', {}, '按分类、年份或榜单筛选，也可以直接搜索。'),
+        ]),
+      ]),
+      el('div', { class: 'search-strip' }, [
+        el('div', { class: 'search-box' }, [
+          el('input', {
+            type: 'text',
+            placeholder: '搜索影片名称，回车搜索…',
+            id: 'heroSearch',
+            onkeydown: (e) => {
+              if (e.key !== 'Enter') return;
+              state.q = e.target.value.trim();
+              setView('search');
+            },
+          }),
+          el('button', {
+            class: 'btn',
+            onclick: () => {
+              state.q = document.getElementById('heroSearch').value.trim();
+              setView('search');
+            },
+          }, '搜索'),
+        ]),
+      ]),
+      el('div', { class: 'cat-panel' }, [
+        el('div', { class: 'cat-panel-head' }, [
+          el('span', { class: 'cat-panel-title' }, '筛选'),
+          el('span', { class: 'filter-hint', id: 'filterHint' }, filterSummary()),
+        ]),
+        el('div', { id: 'catNavHost' }, [categoryNav(), yearPills(), rankPills()]),
+      ]),
+    ]);
+    app.appendChild(library);
+    const listWrap = el('div', { id: 'listWrap' });
+    library.appendChild(listWrap);
+    library.appendChild(el('div', { id: 'pagerHost' }));
+    loadListInto(listWrap);
+
+    app.appendChild(homeFaq());
+    app.appendChild(homeCta());
   }
 
   async function loadListInto(wrap) {
@@ -591,7 +815,7 @@
     wrap.appendChild(spinner('加载中…（上游较慢时约 5–10 秒）'));
     try {
       const yearParam = /^\d{4}$/.test(state.year) ? `&year=${state.year}` : '';
-      const data = await api(`/api/vod/list?pg=${state.pg}${state.t ? '&t=' + encodeURIComponent(state.t) : ''}${yearParam}`);
+      const data = await api(`/api/vod/list?pg=${state.pg}${state.t ? '&t=' + encodeURIComponent(state.t) : ''}${yearParam}`, { silent401: true });
       state.list = Array.isArray(data.list) ? data.list : [];
       state.total = Number(data.total) || 0;
       state.pageCount = Number(data.pagecount) || 1;
@@ -607,6 +831,13 @@
       state.list = [];
       state.error = e.message;
       clear(wrap);
+      if (e.code === 'AUTH_REQUIRED') {
+        wrap.appendChild(el('div', { class: 'locked-panel' }, [
+          el('p', {}, '登录后即可浏览全部片库与直播。'),
+          el('button', { class: 'btn', onclick: () => openAuthModal('login') }, '登录 / 注册'),
+        ]));
+        return;
+      }
       const box = el('div', {}, [banner('warn', `列表加载失败：${e.message}`)]);
       box.appendChild(el('div', { class: 'empty' }, [
         el('button', { class: 'btn', onclick: () => loadList() }, '重试'),
@@ -903,6 +1134,21 @@
       }
       const submit = el('button', { class: 'btn auth-submit', type: 'submit' }, tab === 'login' ? '登录' : '注册并发送验证');
       children.push(submit, err);
+      if (oauthConfig.google || oauthConfig.github) {
+        children.push(el('div', { class: 'auth-divider' }, '或使用第三方账号'));
+        const row = el('div', { class: 'oauth-row' });
+        if (oauthConfig.google) {
+          row.appendChild(el('a', { class: 'oauth-btn', href: '/api/auth/oauth/google/start' }, [
+            el('span', { class: 'oauth-mark' }, 'G'), 'Google',
+          ]));
+        }
+        if (oauthConfig.github) {
+          row.appendChild(el('a', { class: 'oauth-btn', href: '/api/auth/oauth/github/start' }, [
+            el('span', { class: 'oauth-mark' }, 'GH'), 'GitHub',
+          ]));
+        }
+        children.push(row);
+      }
       const form = el('form', { class: 'auth-form' }, children);
       form.addEventListener('submit', async (event) => {
         event.preventDefault();
@@ -1875,7 +2121,7 @@
 
   // ---- boot ----
   async function boot() {
-    await refreshAuth();
+    await Promise.all([refreshAuth(), refreshOAuthProviders()]);
     updateAuthButton();
     const authBtn = document.getElementById('authBtn');
     if (authBtn) authBtn.addEventListener('click', () => { if (auth) openAccountModal(); else openAuthModal('login'); });
@@ -1894,6 +2140,23 @@
       const clean = new URL(location.href);
       clean.searchParams.delete('verified');
       clean.searchParams.delete('verify_error');
+      history.replaceState(null, '', clean.toString());
+    }
+    // 第三方登录回跳：成功时服务端已下发 Cookie，失败时给出对应原因。
+    const oauthOk = bootParams.get('oauth');
+    const oauthError = bootParams.get('oauth_error');
+    if (oauthOk || oauthError) {
+      if (oauthOk) {
+        await refreshAuth();
+        updateAuthButton();
+        flash('已通过第三方账号登录');
+      } else {
+        flash(OAUTH_ERRORS[oauthError] || OAUTH_ERRORS.failed, 'warn');
+        openAuthModal('login');
+      }
+      const clean = new URL(location.href);
+      clean.searchParams.delete('oauth');
+      clean.searchParams.delete('oauth_error');
       history.replaceState(null, '', clean.toString());
     }
     try {

@@ -272,6 +272,15 @@ const SCHEMA = [
      ip VARCHAR(64) NOT NULL DEFAULT ''
    )`,
   'CREATE INDEX IF NOT EXISTS idx_account_tokens_account ON account_tokens (account_id)',
+  `CREATE TABLE IF NOT EXISTS account_oauth (
+     provider VARCHAR(16) NOT NULL,
+     subject VARCHAR(128) NOT NULL,
+     account_id BIGINT NOT NULL,
+     email VARCHAR(120) NOT NULL DEFAULT '',
+     created_at BIGINT NOT NULL,
+     PRIMARY KEY (provider, subject)
+   )`,
+  'CREATE INDEX IF NOT EXISTS idx_account_oauth_account ON account_oauth (account_id)',
   'ALTER TABLE card_keys ADD COLUMN IF NOT EXISTS account_id BIGINT NULL',
   'CREATE INDEX IF NOT EXISTS idx_card_account ON card_keys (account_id)',
   `CREATE TABLE IF NOT EXISTS card_devices (
@@ -1079,6 +1088,58 @@ export class PgAdminStore {
     await this.pool.query('UPDATE accounts SET last_login_at=$1 WHERE id=$2', [now(), row.id]);
     const token = await this._issueToken(row.id, { ua, ip });
     return { account: await this.getAccount(row.id), token };
+  }
+
+  // 第三方登录：仅允许已存在（身份已绑定或邮箱匹配）的账号，不自动建号。
+  async loginOAuthAccount({ provider, subject, email, emailVerified = false, ua, ip } = {}) {
+    const prov = /^(google|github)$/.test(String(provider)) ? String(provider) : '';
+    const sub = str(subject, 128);
+    if (!prov || !sub) throw new Error('第三方账号信息不完整');
+    const emailValue = emailVerified ? normalizeEmail(email) : '';
+    let row = (await this._q(
+      'SELECT a.* FROM account_oauth o JOIN accounts a ON a.id = o.account_id WHERE o.provider = $1 AND o.subject = $2',
+      [prov, sub],
+    ))[0];
+    if (!row) {
+      if (!emailValue) {
+        const error = new Error('第三方账号未提供已验证邮箱');
+        error.code = 'OAUTH_NO_EMAIL';
+        throw error;
+      }
+      row = (await this._q('SELECT * FROM accounts WHERE email_key = $1', [emailValue]))[0];
+      if (!row) {
+        const error = new Error('该邮箱还没有趣影账号，请先用激活码注册');
+        error.code = 'OAUTH_NO_ACCOUNT';
+        throw error;
+      }
+      await this.pool.query(
+        `INSERT INTO account_oauth (provider, subject, account_id, email, created_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (provider, subject) DO NOTHING`,
+        [prov, sub, Number(row.id), emailValue, now()],
+      );
+    }
+    if (row.status === 'disabled') {
+      const error = new Error('账号已停用');
+      error.code = 'OAUTH_DISABLED';
+      throw error;
+    }
+    // 第三方已证明邮箱归属：同邮箱的 pending 账号直接完成邮箱验证。
+    if (row.status === 'pending' || (row.email && Number(row.email_verified) !== 1)) {
+      await this.pool.query(
+        `UPDATE accounts SET status='active', email_verified=1, email_token=NULL,
+           email_code=NULL, email_expires=NULL, email_attempts=0 WHERE id=$1`,
+        [Number(row.id)],
+      );
+      row = (await this._q('SELECT * FROM accounts WHERE id = $1', [Number(row.id)]))[0];
+    }
+    if (!accountUsable(row)) {
+      const error = new Error('账号未激活或已过期，请使用激活码续期');
+      error.code = 'OAUTH_NOT_ACTIVATED';
+      throw error;
+    }
+    await this.pool.query('UPDATE accounts SET last_login_at=$1 WHERE id=$2', [now(), row.id]);
+    return { account: await this.getAccount(row.id), token: await this._issueToken(row.id, { ua, ip }) };
   }
 
   async resendEmailVerification(accountId, verifyTtlMs = 30 * 60000) {
