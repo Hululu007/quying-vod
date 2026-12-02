@@ -142,7 +142,10 @@
       }
       if (!res.ok || (data && data.ok === false)) {
         const msg = (data && data.error) || (data && data.msg) || `HTTP ${res.status}`;
-        throw new Error(msg);
+        const error = new Error(msg);
+        if (data && data.code) error.code = data.code;
+        if (data && data.email) error.email = data.email;
+        throw error;
       }
       return data;
     } catch (e) {
@@ -156,6 +159,13 @@
   function spinner(text = '加载中…') { return el('div', { class: 'loading' }, [el('div', { class: 'spinner' }), el('div', { style: 'margin-top:12px' }, text)]); }
 
   function banner(type, msg) { return el('div', { class: `banner ${type}` }, msg); }
+  // 顶部浮层提示：用于邮箱验证成功/失败等一次性反馈。
+  function flash(msg, type = 'ok') {
+    const node = banner(type, msg);
+    node.classList.add('flash-banner');
+    document.body.appendChild(node);
+    setTimeout(() => node.remove(), 4500);
+  }
 
   // ---- health ----
   async function refreshHealth() {
@@ -882,14 +892,16 @@
       });
       const children = [el('h3', { class: 'auth-title' }, '趣影账号'), tabs, authField('用户名', username), authField('密码', password)];
       let confirm = null;
+      let email = null;
       let code = null;
       if (tab === 'register') {
         confirm = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '再次输入密码', maxlength: '72' });
+        email = el('input', { type: 'email', autocomplete: 'email', placeholder: '用于接收验证邮件', maxlength: '120' });
         code = el('input', { placeholder: 'QY-XXXX-XXXX-XXXX（激活码）', maxlength: '64' });
-        children.push(authField('确认密码', confirm), authField('激活码', code));
-        children.push(el('p', { class: 'auth-hint' }, '激活码由站长提供；有效期按激活码天数计算，0 天为永久。'));
+        children.push(authField('确认密码', confirm), authField('邮箱', email), authField('激活码', code));
+        children.push(el('p', { class: 'auth-hint' }, '注册后需完成邮箱验证才能登录；激活码由站长提供，0 天为永久。'));
       }
-      const submit = el('button', { class: 'btn auth-submit', type: 'submit' }, tab === 'login' ? '登录' : '注册并激活');
+      const submit = el('button', { class: 'btn auth-submit', type: 'submit' }, tab === 'login' ? '登录' : '注册并发送验证');
       children.push(submit, err);
       const form = el('form', { class: 'auth-form' }, children);
       form.addEventListener('submit', async (event) => {
@@ -900,11 +912,21 @@
           let data;
           if (tab === 'register') {
             if (!code.value.trim()) throw new Error('请输入激活码');
+            if (!email.value.trim()) throw new Error('请输入邮箱');
             if (password.value !== confirm.value) throw new Error('两次输入的密码不一致');
             data = await api('/api/auth/register', {
               method: 'POST',
-              body: { username: username.value.trim(), password: password.value, code: code.value.trim() },
+              body: {
+                username: username.value.trim(),
+                password: password.value,
+                email: email.value.trim(),
+                code: code.value.trim(),
+              },
             });
+            if (data.needsVerification) {
+              openVerifyModal(data.email || email.value.trim(), data.devCode || '');
+              return;
+            }
           } else {
             data = await api('/api/auth/login', {
               method: 'POST',
@@ -917,6 +939,10 @@
           if (state.view === 'tvbox') renderTvbox();
           else if (state.view === 'home') renderHome();
         } catch (error) {
+          if (error.code === 'EMAIL_UNVERIFIED') {
+            openVerifyModal(error.email || (email && email.value.trim()) || '');
+            return;
+          }
           err.textContent = error.message;
         } finally {
           submit.disabled = false;
@@ -990,6 +1016,68 @@
       ]),
     ]));
   }
+  // 邮箱验证：输入邮件里的 6 位验证码，或点击邮件链接完成验证。
+  function openVerifyModal(email, devCode = '') {
+    modal.classList.remove('hidden');
+    clear(modalCard);
+    const target = email || '';
+    const code = el('input', { placeholder: '6 位验证码', maxlength: '6', inputmode: 'numeric', autocomplete: 'one-time-code' });
+    if (devCode) code.value = devCode;
+    const err = el('p', { class: 'auth-error' });
+    const hint = el('p', { class: 'auth-hint' },
+      `验证邮件已发送至 ${target || '你的邮箱'}，30 分钟内有效；也可直接点击邮件里的一键验证链接。`);
+    if (devCode) hint.textContent += `（开发模式验证码：${devCode}）`;
+    const submit = el('button', { class: 'btn auth-submit', type: 'submit' }, '验证并登录');
+    const resend = el('button', { class: 'btn small ghost', type: 'button' }, '重新发送验证邮件');
+    const form = el('form', { class: 'auth-form' }, [
+      el('h3', { class: 'auth-title' }, '验证邮箱'),
+      authField('邮箱', el('code', { class: 'auth-token' }, target || '未提供邮箱')),
+      authField('验证码', code),
+      hint,
+      submit,
+      resend,
+      err,
+    ]);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      err.textContent = '';
+      submit.disabled = true;
+      try {
+        const data = await api('/api/auth/verify-email', { method: 'POST', body: { email: target, code: code.value.trim() } });
+        auth = { ...data.account, token: data.token };
+        updateAuthButton();
+        closeModal();
+        flash('邮箱验证成功，已登录');
+        if (state.view === 'tvbox') renderTvbox();
+        else if (state.view === 'home') renderHome();
+      } catch (error) {
+        err.textContent = error.message;
+      } finally {
+        submit.disabled = false;
+      }
+    });
+    resend.addEventListener('click', async () => {
+      err.textContent = '';
+      resend.disabled = true;
+      try {
+        const data = await api('/api/auth/resend-verification', { method: 'POST', body: { email: target } });
+        if (data.devCode) {
+          code.value = data.devCode;
+          hint.textContent = `验证邮件已重新发送（开发模式验证码：${data.devCode}）。`;
+        } else {
+          hint.textContent = '验证邮件已重新发送，请查收（也请检查垃圾邮件箱）。';
+        }
+      } catch (error) {
+        err.textContent = error.message;
+      } finally {
+        resend.disabled = false;
+      }
+    });
+    modalCard.appendChild(el('button', { class: 'modal-close', type: 'button', 'aria-label': '关闭', onclick: closeModal }, '×'));
+    modalCard.appendChild(form);
+    setTimeout(() => code.focus(), 30);
+  }
+
   modal.addEventListener('click', (e) => { if (e.target.dataset.close !== undefined) closeModal(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
@@ -1693,8 +1781,11 @@
         ['POST', '/api/live/refresh', '强制重新采集直播（需后台会话 + 同源）', '—'],
       ]],
       ['账号', [
-        ['POST', '/api/auth/register', '注册并激活账号，成功后写入 HttpOnly Cookie', 'username、password、code（激活码）'],
-        ['POST', '/api/auth/login', '账号登录', 'username、password'],
+        ['POST', '/api/auth/register', '注册并发送邮箱验证邮件（需激活码）', 'username、password、email、code'],
+        ['POST', '/api/auth/verify-email', '用 6 位验证码完成邮箱验证并登录', 'email、code'],
+        ['GET', '/api/auth/verify-email', '邮件一键验证链接，成功后跳回首页并登录', 'token'],
+        ['POST', '/api/auth/resend-verification', '重新发送验证邮件', 'email'],
+        ['POST', '/api/auth/login', '账号登录（需先完成邮箱验证）', 'username、password'],
         ['POST', '/api/auth/logout', '退出当前 token', '—'],
         ['GET', '/api/auth/me', '当前账号与令牌', '—'],
         ['POST', '/api/auth/renew', '使用激活码续期（需登录）', 'code'],
@@ -1788,6 +1879,23 @@
     updateAuthButton();
     const authBtn = document.getElementById('authBtn');
     if (authBtn) authBtn.addEventListener('click', () => { if (auth) openAccountModal(); else openAuthModal('login'); });
+    // 邮箱一键验证链接跳回：成功时服务端已下发 Cookie，失败时提示重新发送。
+    const verified = bootParams.get('verified');
+    const verifyError = bootParams.get('verify_error');
+    if (verified || verifyError) {
+      if (verified) {
+        await refreshAuth();
+        updateAuthButton();
+        flash('邮箱验证成功，已登录');
+      } else {
+        flash('验证链接无效或已过期，请重新发送验证邮件', 'warn');
+        openAuthModal('login');
+      }
+      const clean = new URL(location.href);
+      clean.searchParams.delete('verified');
+      clean.searchParams.delete('verify_error');
+      history.replaceState(null, '', clean.toString());
+    }
     try {
       const conf = await api('/api/site');
       site = { ...site, ...conf };

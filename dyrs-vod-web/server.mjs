@@ -127,6 +127,14 @@ const REQUIRE_CARD = ENV.REQUIRE_CARD !== '0';
 // 迁移兼容：旧 ?code= 卡密仍可临时访问；已被账号认领的卡密失效。存量客户端换完后设 LEGACY_CARD_AUTH=0 关闭。
 const LEGACY_CARD_AUTH = ENV.LEGACY_CARD_AUTH !== '0';
 const AUTH_COOKIE = 'qy_auth';
+// 注册邮箱验证：默认开启。EMAIL_VERIFY=0 仅用于本地调试/应急，关闭后注册直接激活。
+const EMAIL_VERIFY = ENV.EMAIL_VERIFY !== '0';
+// Resend 邮件服务：Workers 不能直连 SMTP，走 Resend HTTP API。
+const RESEND_API_KEY = String(ENV.RESEND_API_KEY || '').trim();
+const RESEND_FROM = String(ENV.RESEND_FROM || '').trim() || '趣影 <no-reply@quying.de5.net>';
+const EMAIL_VERIFY_TTL_MS = Math.max(5, Number(ENV.EMAIL_VERIFY_TTL_MIN) || 30) * 60000;
+// 本地开发无邮件服务时，把验证码/链接回显到响应，便于自测；Workers 永不开。
+const EMAIL_DEV_ECHO = !isWorkers && ENV.EMAIL_VERIFY_DEV_ECHO === '1';
 // 需要授权才能访问的路径（精确匹配）。公开路径：/api/health、/api/site、/api/ads、
 // /api/card/verify、/img、/api/admin/*、/admin 与静态前端。
 const AUTH_PROTECTED_PATHS = new Set([
@@ -2561,7 +2569,46 @@ function adminErrorText(error) {
 
 const AUTH_COOKIE_MAX_AGE = 180 * 24 * 3600;
 
+// 邮箱验证邮件正文：同时提供一键链接与 6 位验证码。
+function verificationEmailHtml(username, code, link) {
+  const minutes = Math.max(5, Math.round(EMAIL_VERIFY_TTL_MS / 60000));
+  return `<!doctype html><html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#222;line-height:1.7">
+  <p>${username}，你好：</p>
+  <p>感谢注册趣影。请在 ${minutes} 分钟内完成邮箱验证：</p>
+  <p><a href="${link}" style="display:inline-block;padding:10px 18px;background:#ff5c7a;color:#fff;border-radius:8px;text-decoration:none">一键验证邮箱</a></p>
+  <p>如果按钮无法点击，请复制以下链接到浏览器打开：<br><span style="word-break:break-all;color:#666">${link}</span></p>
+  <p>也可以回到注册页面输入验证码：<b style="font-size:22px;letter-spacing:5px">${code}</b></p>
+  <p>如果不是你本人操作，请忽略此邮件。</p>
+  </body></html>`;
+}
+
+// 通过 Resend HTTP API 发送验证邮件；本地无密钥时打印到控制台便于自测。
+async function sendVerificationEmail({ to, username, code, link }) {
+  if (!RESEND_API_KEY) {
+    if (isWorkers) throw new Error('邮件服务未配置，请联系站长');
+    console.log(`[quying][email] to=${to} code=${code} link=${link}`);
+    return EMAIL_DEV_ECHO ? { devCode: code, devLink: link } : {};
+  }
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from: RESEND_FROM,
+      to: [to],
+      subject: '趣影账号邮箱验证',
+      html: verificationEmailHtml(username, code, link),
+    }),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    console.warn(`[quying] resend failed ${response.status}: ${String(detail).slice(0, 200)}`);
+    throw new Error(`验证邮件发送失败（${response.status}），请稍后重试`);
+  }
+  return {};
+}
+
 // 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期。返回 true 表示已处理。
+// 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期 / 邮箱验证。返回 true 表示已处理。
 async function handleAccountAuth(req, res, p, url) {
   if (p !== '/api/auth' && !p.startsWith('/api/auth/')) return false;
   if (!STORES.adminStore) {
@@ -2573,6 +2620,25 @@ async function handleAccountAuth(req, res, p, url) {
     sendJson(res, 403, { ok: false, error: '跨站请求被拒绝' });
     return true;
   }
+  const meta = { ua: String(req.headers['user-agent'] || ''), ip: clientIp(req) };
+
+  // 邮件里的一键验证链接：验证成功后下发会话 Cookie 并跳回首页。
+  if (p === '/api/auth/verify-email' && method === 'GET') {
+    try {
+      const result = await STORES.adminStore.verifyEmailByToken(url.searchParams.get('token') || '', meta);
+      res.writeHead(302, {
+        Location: '/?verified=1',
+        'Set-Cookie': authCookie(req, result.token, AUTH_COOKIE_MAX_AGE),
+        'Cache-Control': 'no-store',
+      });
+      res.end();
+    } catch {
+      res.writeHead(302, { Location: '/?verify_error=1', 'Cache-Control': 'no-store' });
+      res.end();
+    }
+    return true;
+  }
+
   try {
     if (p === '/api/auth/me' && method === 'GET') {
       const token = extractAuthToken(req, url);
@@ -2587,16 +2653,92 @@ async function handleAccountAuth(req, res, p, url) {
       sendJson(res, 200, { ok: true });
       return true;
     }
+    if (p === '/api/auth/resend-verification' && method === 'POST') {
+      const wait = throttleWait(req, 'resendverify', 3);
+      if (wait) { tooManyAttempts(res, wait); return true; }
+      throttleHit(req, 'resendverify', 10 * 60 * 1000);
+      const body = (await readJsonBody(req)) || {};
+      const email = String(body.email || '').trim().toLowerCase();
+      let mail = {};
+      const pending = await STORES.adminStore.findPendingByEmail(email);
+      if (pending) {
+        const issued = await STORES.adminStore.resendEmailVerification(pending.id, EMAIL_VERIFY_TTL_MS);
+        const link = `${publicBase(req)}/api/auth/verify-email?token=${encodeURIComponent(issued.token)}`;
+        mail = await sendVerificationEmail({
+          to: issued.email,
+          username: issued.account.username,
+          code: issued.code,
+          link,
+        });
+      }
+      sendJson(res, 200, { ok: true, email, devCode: mail.devCode, devLink: mail.devLink });
+      return true;
+    }
+    if (p === '/api/auth/verify-email' && method === 'POST') {
+      const wait = throttleWait(req, 'verifycode', 10);
+      if (wait) { tooManyAttempts(res, wait); return true; }
+      throttleHit(req, 'verifycode', 10 * 60 * 1000);
+      const body = (await readJsonBody(req)) || {};
+      const result = await STORES.adminStore.verifyEmailByCode(body.email, body.code, meta);
+      res.setHeader('Set-Cookie', authCookie(req, result.token, AUTH_COOKIE_MAX_AGE));
+      sendJson(res, 200, { ok: true, account: result.account, token: result.token });
+      return true;
+    }
     if ((p === '/api/auth/register' || p === '/api/auth/login') && method === 'POST') {
       const bucket = p === '/api/auth/register' ? 'register' : 'accountlogin';
       const wait = throttleWait(req, bucket, p === '/api/auth/register' ? 5 : 10);
       if (wait) { tooManyAttempts(res, wait); return true; }
       throttleHit(req, bucket, 10 * 60 * 1000);
       const body = (await readJsonBody(req)) || {};
-      const meta = { ua: String(req.headers['user-agent'] || ''), ip: clientIp(req) };
-      const result = p === '/api/auth/register'
-        ? await STORES.adminStore.registerAccount({ username: body.username, password: body.password, code: body.code, ...meta })
-        : await STORES.adminStore.loginAccount(body.username, body.password, meta);
+      if (p === '/api/auth/register') {
+        // 未配置邮件服务时提前拦截，避免先核销激活码再发信失败。
+        if (EMAIL_VERIFY && !RESEND_API_KEY && isWorkers) {
+          sendJson(res, 503, { ok: false, error: '注册暂不可用：邮件服务未配置，请联系站长' });
+          return true;
+        }
+        const result = await STORES.adminStore.registerAccount({
+          username: body.username,
+          password: body.password,
+          code: body.code,
+          email: body.email,
+          requireEmail: EMAIL_VERIFY,
+          verifyTtlMs: EMAIL_VERIFY_TTL_MS,
+          ...meta,
+        });
+        if (result.verify) {
+          const link = `${publicBase(req)}/api/auth/verify-email?token=${encodeURIComponent(result.verify.token)}`;
+          let mail = {};
+          try {
+            mail = await sendVerificationEmail({
+              to: result.account.email,
+              username: result.account.username,
+              code: result.verify.code,
+              link,
+            });
+          } catch (error) {
+            console.warn('[quying] verification mail failed:', error && error.message);
+            sendJson(res, 502, {
+              ok: false,
+              error: '账号已创建，但验证邮件发送失败，请稍后点击“重新发送验证邮件”',
+              code: 'EMAIL_SEND_FAILED',
+              email: result.account.email,
+            });
+            return true;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            needsVerification: true,
+            email: result.account.email,
+            devCode: mail.devCode,
+            devLink: mail.devLink,
+          });
+          return true;
+        }
+        res.setHeader('Set-Cookie', authCookie(req, result.token, AUTH_COOKIE_MAX_AGE));
+        sendJson(res, 200, { ok: true, account: result.account, token: result.token });
+        return true;
+      }
+      const result = await STORES.adminStore.loginAccount(body.username, body.password, meta);
       res.setHeader('Set-Cookie', authCookie(req, result.token, AUTH_COOKIE_MAX_AGE));
       sendJson(res, 200, { ok: true, account: result.account, token: result.token });
       return true;
@@ -2615,7 +2757,13 @@ async function handleAccountAuth(req, res, p, url) {
   } catch (error) {
     const message = String((error && error.message) || error);
     console.warn(`[quying] auth ${p} failed: ${message}`);
-    sendJson(res, 400, { ok: false, error: adminErrorText(error) || '操作失败，请稍后重试' });
+    const code = error && error.code;
+    sendJson(res, code === 'EMAIL_UNVERIFIED' ? 403 : 400, {
+      ok: false,
+      error: adminErrorText(error) || '操作失败，请稍后重试',
+      code: code || undefined,
+      email: (error && error.email) || '',
+    });
     return true;
   }
 }
@@ -2842,11 +2990,13 @@ async function handleAdmin(req, res, p, url) {
       return;
     }
     if (p === '/api/admin/accounts/export' && method === 'GET') {
-      const rows = ['用户名,状态,永久,到期时间,备注,创建时间,最近登录'];
+      const rows = ['用户名,邮箱,邮箱验证,状态,永久,到期时间,备注,创建时间,最近登录'];
       for (const account of await STORES.adminStore.exportAccounts()) {
         rows.push([
           account.username,
-          account.status === 'active' ? '正常' : '停用',
+          account.email,
+          account.emailVerified ? '已验证' : (account.email ? '未验证' : '未绑定'),
+          account.status === 'active' ? '正常' : (account.status === 'pending' ? '待验证' : '停用'),
           account.permanent ? '永久' : '',
           account.expiresAt ? new Date(account.expiresAt).toISOString() : (account.permanent ? '' : '未激活'),
           account.note,

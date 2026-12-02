@@ -84,6 +84,9 @@ function accountView(row) {
     note: row.note,
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at || null,
+    email: row.email || '',
+    emailVerified: Number(row.email_verified) === 1,
+    pending: row.status === 'pending',
   };
 }
 
@@ -98,6 +101,25 @@ function assertCredentials(username, password) {
   if (!USERNAME_RE.test(String(username || ''))) throw new Error('用户名需为 3-20 位字母、数字或下划线');
   const length = String(password == null ? '' : password).length;
   if (length < 6 || length > 72) throw new Error('密码需为 6-72 位');
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+function normalizeEmail(value) {
+  return str(value, 120).toLowerCase();
+}
+function assertEmail(email) {
+  if (!EMAIL_RE.test(email)) throw new Error('请输入有效的邮箱地址');
+}
+function emailCode() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+function verificationSecrets() {
+  const token = crypto.randomBytes(32).toString('hex');
+  const code = emailCode();
+  return { token, code, tokenHash: tokenHash(token) };
+}
+function codeHash(accountId, code) {
+  return crypto.createHash('sha256').update(`${accountId}:${code}`).digest('hex');
 }
 
 // 卡密天数换算账号有效期：0 天 = 永久。
@@ -157,8 +179,17 @@ export class AdminStore {
         expires_at INTEGER,
         note TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL,
-        last_login_at INTEGER
+        last_login_at INTEGER,
+        email TEXT,
+        email_key TEXT,
+        email_verified INTEGER NOT NULL DEFAULT 0,
+        email_token TEXT,
+        email_code TEXT,
+        email_expires INTEGER,
+        email_attempts INTEGER NOT NULL DEFAULT 0,
+        email_sent_at INTEGER
       );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_email ON accounts (email_key) WHERE email_key IS NOT NULL;
       CREATE TABLE IF NOT EXISTS account_tokens (
         token TEXT PRIMARY KEY,
         account_id INTEGER NOT NULL,
@@ -196,6 +227,22 @@ export class AdminStore {
       this.db.exec('ALTER TABLE card_keys ADD COLUMN account_id INTEGER');
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_card_account ON card_keys (account_id)');
+    // 旧账号库补邮箱验证列（新增列默认未验证；老账号维持原状态）。
+    const accountColumns = this.db.prepare('PRAGMA table_info(accounts)').all().map((col) => col.name);
+    const emailColumns = {
+      email: 'TEXT',
+      email_key: 'TEXT',
+      email_verified: 'INTEGER NOT NULL DEFAULT 0',
+      email_token: 'TEXT',
+      email_code: 'TEXT',
+      email_expires: 'INTEGER',
+      email_attempts: 'INTEGER NOT NULL DEFAULT 0',
+      email_sent_at: 'INTEGER',
+    };
+    for (const [name, type] of Object.entries(emailColumns)) {
+      if (!accountColumns.includes(name)) this.db.exec(`ALTER TABLE accounts ADD COLUMN ${name} ${type}`);
+    }
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_email ON accounts (email_key) WHERE email_key IS NOT NULL');
 
     const insertSetting = this.db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
     for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) insertSetting.run(key, value);
@@ -463,23 +510,39 @@ export class AdminStore {
   }
 
   // ---- 账号 ----
-  // 注册：校验用户名与激活码，事务内建号并核销卡密，成功后签发 token。
-  registerAccount({ username, password, code, ua, ip } = {}) {
+  // 注册：校验用户名、邮箱与激活码，事务内建号并核销卡密；需要邮箱验证时先置为 pending。
+  registerAccount({ username, password, code, email, requireEmail = false, verifyTtlMs = 30 * 60000, ua, ip } = {}) {
     const name = str(username, 64);
     assertCredentials(name, password);
     const key = name.toLowerCase();
+    const emailValue = normalizeEmail(email);
+    if (requireEmail) assertEmail(emailValue);
     if (this.db.prepare('SELECT 1 AS x FROM accounts WHERE username_key = ?').get(key)) {
       throw new Error('用户名已存在');
     }
+    if (requireEmail) {
+      const exists = this.db.prepare('SELECT status FROM accounts WHERE email_key = ?').get(emailValue);
+      if (exists) throw new Error(exists.status === 'pending' ? '该邮箱已注册，请查收验证邮件或重新发送' : '该邮箱已被使用');
+    }
     const card = this._cardForActivation(code);
     const nowMs = now();
+    const secrets = requireEmail ? verificationSecrets() : null;
+    const status = requireEmail ? 'pending' : 'active';
     let accountId = 0;
     const tx = this.db.transaction(() => {
       const info = this.db.prepare(`INSERT INTO accounts
-        (username, username_key, password_hash, status, permanent, expires_at, note, created_at)
-        VALUES (?, ?, ?, 'active', 0, NULL, '', ?)`)
-        .run(name, key, hashPassword(password), nowMs);
+        (username, username_key, password_hash, status, permanent, expires_at, note, created_at,
+         email, email_key, email_verified, email_token, email_code, email_expires, email_attempts, email_sent_at)
+        VALUES (?, ?, ?, ?, 0, NULL, '', ?, ?, ?, ?, ?, NULL, ?, 0, ?)`)
+        .run(name, key, hashPassword(password), status, nowMs,
+          emailValue || null, emailValue || null, requireEmail ? 0 : 1,
+          secrets ? secrets.tokenHash : null,
+          secrets ? nowMs + verifyTtlMs : null,
+          requireEmail ? nowMs : null);
       accountId = Number(info.lastInsertRowid);
+      if (secrets) {
+        this.db.prepare('UPDATE accounts SET email_code=? WHERE id=?').run(codeHash(accountId, secrets.code), accountId);
+      }
       const consumed = this.db.prepare(`UPDATE card_keys SET status='used', used_at=?, account_id=?
         WHERE code=? AND (status='unused' OR (status='used' AND account_id IS NULL))`)
         .run(nowMs, accountId, card.code);
@@ -491,11 +554,16 @@ export class AdminStore {
     try {
       tx();
     } catch (error) {
-      if (/UNIQUE|constraint/i.test(String((error && error.message) || ''))) throw new Error('用户名已存在');
+      const message = String((error && error.message) || '');
+      if (/email_key/i.test(message)) throw new Error('该邮箱已被使用');
+      if (/UNIQUE|constraint/i.test(message)) throw new Error('用户名已存在');
       throw error;
     }
-    const token = this._issueToken(accountId, { ua, ip });
-    return { account: this.getAccount(accountId), token };
+    return {
+      account: this.getAccount(accountId),
+      token: requireEmail ? null : this._issueToken(accountId, { ua, ip }),
+      verify: secrets ? { token: secrets.token, code: secrets.code, expiresAt: nowMs + verifyTtlMs } : null,
+    };
   }
 
   loginAccount(username, password, { ua, ip } = {}) {
@@ -504,9 +572,67 @@ export class AdminStore {
     const row = this.db.prepare('SELECT * FROM accounts WHERE username_key = ?').get(key);
     if (!row || !verifyPassword(password, row.password_hash)) throw new Error('用户名或密码错误');
     if (row.status === 'disabled') throw new Error('账号已停用');
+    if (row.status === 'pending' || (row.email && Number(row.email_verified) !== 1)) {
+      const error = new Error('邮箱未验证，请查收验证邮件或重新发送');
+      error.code = 'EMAIL_UNVERIFIED';
+      error.email = row.email || '';
+      throw error;
+    }
     if (!accountUsable(row)) throw new Error('账号未激活或已过期，请使用激活码续期');
     this.db.prepare('UPDATE accounts SET last_login_at=? WHERE id=?').run(now(), row.id);
     return { account: this.getAccount(row.id), token: this._issueToken(row.id, { ua, ip }) };
+  }
+
+  resendEmailVerification(accountId, verifyTtlMs = 30 * 60000) {
+    const id = Number(accountId);
+    const row = this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(id);
+    if (!row) throw new Error('账号不存在');
+    if (row.status !== 'pending') throw new Error('账号已激活，无需验证');
+    const secrets = verificationSecrets();
+    const nowMs = now();
+    this.db.prepare(`UPDATE accounts SET email_token=?, email_code=?, email_expires=?,
+      email_attempts=0, email_sent_at=? WHERE id=?`)
+      .run(secrets.tokenHash, codeHash(id, secrets.code), nowMs + verifyTtlMs, nowMs, id);
+    return { account: this.getAccount(id), token: secrets.token, code: secrets.code, email: row.email || '' };
+  }
+
+  findPendingByEmail(email) {
+    const key = normalizeEmail(email);
+    if (!key) return null;
+    return this.db.prepare("SELECT * FROM accounts WHERE email_key = ? AND status = 'pending'").get(key) || null;
+  }
+
+  _activateEmail(row) {
+    this.db.prepare(`UPDATE accounts SET status='active', email_verified=1, email_token=NULL,
+      email_code=NULL, email_expires=NULL, email_attempts=0 WHERE id=?`).run(Number(row.id));
+    return this.getAccount(row.id);
+  }
+
+  verifyEmailByToken(token, { ua, ip } = {}) {
+    if (!token) throw new Error('验证链接无效或已过期');
+    const row = this.db.prepare("SELECT * FROM accounts WHERE email_token = ? AND status = 'pending'")
+      .get(tokenHash(String(token)));
+    if (!row || !row.email_expires || Number(row.email_expires) <= now()) {
+      throw new Error('验证链接无效或已过期，请重新发送验证邮件');
+    }
+    const account = this._activateEmail(row);
+    return { account, token: this._issueToken(row.id, { ua, ip }) };
+  }
+
+  verifyEmailByCode(email, code, { ua, ip } = {}) {
+    const key = normalizeEmail(email);
+    const value = str(code, 12).replace(/\s+/g, '');
+    if (!key || !/^\d{6}$/.test(value)) throw new Error('请输入 6 位邮箱验证码');
+    const row = this.db.prepare("SELECT * FROM accounts WHERE email_key = ? AND status = 'pending'").get(key);
+    if (!row) throw new Error('验证码无效或账号已激活');
+    if (Number(row.email_attempts) >= 8) throw new Error('尝试次数过多，请重新发送验证邮件');
+    if (!row.email_expires || Number(row.email_expires) <= now()) throw new Error('验证码已过期，请重新发送验证邮件');
+    if (codeHash(Number(row.id), value) !== row.email_code) {
+      this.db.prepare('UPDATE accounts SET email_attempts = email_attempts + 1 WHERE id=?').run(Number(row.id));
+      throw new Error('验证码不正确');
+    }
+    const account = this._activateEmail(row);
+    return { account, token: this._issueToken(row.id, { ua, ip }) };
   }
 
   // 续期：核销一张新卡密，在「当前到期时间与现在」的较晚者上顺延。
@@ -573,8 +699,8 @@ export class AdminStore {
     const params = [];
     const keyword = str(q, 40);
     if (keyword) {
-      where.push('(username_key LIKE ? OR note LIKE ?)');
-      params.push(`%${keyword.toLowerCase()}%`, `%${keyword}%`);
+      where.push('(username_key LIKE ? OR note LIKE ? OR email_key LIKE ?)');
+      params.push(`%${keyword.toLowerCase()}%`, `%${keyword}%`, `%${keyword.toLowerCase()}%`);
     }
     const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const size = Math.max(1, Math.min(100, Math.trunc(Number(pageSize) || 20)));
@@ -659,6 +785,7 @@ export class AdminStore {
     const accountsDisabled = count("SELECT count(*) AS n FROM accounts WHERE status = 'disabled'");
     const accountsActive = count(`SELECT count(*) AS n FROM accounts
       WHERE status = 'active' AND (permanent = 1 OR (expires_at IS NOT NULL AND expires_at > ${now()}))`);
+    const accountsPending = count("SELECT count(*) AS n FROM accounts WHERE status = 'pending'");
     return {
       vods: count('SELECT count(*) AS n FROM vods'),
       queries: count('SELECT count(*) AS n FROM queries'),
@@ -670,7 +797,8 @@ export class AdminStore {
       accounts: {
         total: accountsTotal,
         active: accountsActive,
-        expired: Math.max(0, accountsTotal - accountsActive - accountsDisabled),
+        pending: accountsPending,
+        expired: Math.max(0, accountsTotal - accountsActive - accountsDisabled - accountsPending),
         disabled: accountsDisabled,
       },
     };

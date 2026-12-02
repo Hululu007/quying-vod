@@ -133,6 +133,9 @@ function accountView(row) {
     note: row.note,
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at || null,
+    email: row.email || '',
+    emailVerified: Number(row.email_verified) === 1,
+    pending: row.status === 'pending',
   };
 }
 
@@ -147,6 +150,25 @@ function assertCredentials(username, password) {
   if (!USERNAME_RE.test(String(username || ''))) throw new Error('用户名需为 3-20 位字母、数字或下划线');
   const length = String(password == null ? '' : password).length;
   if (length < 6 || length > 72) throw new Error('密码需为 6-72 位');
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+function normalizeEmail(value) {
+  return str(value, 120).toLowerCase();
+}
+function assertEmail(email) {
+  if (!EMAIL_RE.test(email)) throw new Error('请输入有效的邮箱地址');
+}
+function emailCode() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+function verificationSecrets() {
+  const token = crypto.randomBytes(32).toString('hex');
+  const code = emailCode();
+  return { token, code, tokenHash: tokenHash(token) };
+}
+function codeHash(accountId, code) {
+  return crypto.createHash('sha256').update(`${accountId}:${code}`).digest('hex');
 }
 
 function cardTerm(days, baseMs) {
@@ -222,8 +244,25 @@ const SCHEMA = [
      expires_at BIGINT NULL,
      note VARCHAR(120) NOT NULL DEFAULT '',
      created_at BIGINT NOT NULL,
-     last_login_at BIGINT NULL
+     last_login_at BIGINT NULL,
+     email VARCHAR(120),
+     email_key VARCHAR(120),
+     email_verified SMALLINT NOT NULL DEFAULT 0,
+     email_token VARCHAR(64),
+     email_code VARCHAR(64),
+     email_expires BIGINT,
+     email_attempts INTEGER NOT NULL DEFAULT 0,
+     email_sent_at BIGINT
    )`,
+  'ALTER TABLE accounts ADD COLUMN IF NOT EXISTS email VARCHAR(120)',
+  'ALTER TABLE accounts ADD COLUMN IF NOT EXISTS email_key VARCHAR(120)',
+  'ALTER TABLE accounts ADD COLUMN IF NOT EXISTS email_verified SMALLINT NOT NULL DEFAULT 0',
+  'ALTER TABLE accounts ADD COLUMN IF NOT EXISTS email_token VARCHAR(64)',
+  'ALTER TABLE accounts ADD COLUMN IF NOT EXISTS email_code VARCHAR(64)',
+  'ALTER TABLE accounts ADD COLUMN IF NOT EXISTS email_expires BIGINT',
+  'ALTER TABLE accounts ADD COLUMN IF NOT EXISTS email_attempts INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE accounts ADD COLUMN IF NOT EXISTS email_sent_at BIGINT',
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_email ON accounts (email_key) WHERE email_key IS NOT NULL',
   `CREATE TABLE IF NOT EXISTS account_tokens (
      token VARCHAR(64) PRIMARY KEY,
      account_id BIGINT NOT NULL,
@@ -957,15 +996,26 @@ export class PgAdminStore {
   }
 
   // ---- 账号 ----
-  async registerAccount({ username, password, code, ua, ip } = {}) {
+  async registerAccount({ username, password, code, email, requireEmail = false, verifyTtlMs = 30 * 60000, ua, ip } = {}) {
     const name = str(username, 64);
     assertCredentials(name, password);
     const key = name.toLowerCase();
+    const emailValue = normalizeEmail(email);
+    if (requireEmail) assertEmail(emailValue);
     const keyCode = str(code, 64).toUpperCase();
     if (!keyCode) throw new Error('请输入激活码');
     const exists = await this._q('SELECT 1 AS x FROM accounts WHERE username_key = $1', [key]);
     if (exists[0]) throw new Error('用户名已存在');
+    if (requireEmail) {
+      const emailRows = await this._q('SELECT status FROM accounts WHERE email_key = $1', [emailValue]);
+      if (emailRows[0]) {
+        throw new Error(emailRows[0].status === 'pending' ? '该邮箱已注册，请查收验证邮件或重新发送' : '该邮箱已被使用');
+      }
+    }
     const nowMs = now();
+    const secrets = requireEmail ? verificationSecrets() : null;
+    const status = requireEmail ? 'pending' : 'active';
+    const expiresAt = secrets ? nowMs + verifyTtlMs : null;
     const client = await this.pool.connect();
     let accountId = 0;
     try {
@@ -976,11 +1026,17 @@ export class PgAdminStore {
       if (card.status === 'disabled') throw new Error('激活码已停用');
       if (card.status === 'used' && card.account_id != null) throw new Error('激活码已被使用');
       const inserted = await client.query(
-        `INSERT INTO accounts (username, username_key, password_hash, status, permanent, expires_at, note, created_at)
-         VALUES ($1, $2, $3, 'active', 0, NULL, '', $4) RETURNING id`,
-        [name, key, hashPassword(password), nowMs],
+        `INSERT INTO accounts (username, username_key, password_hash, status, permanent, expires_at, note, created_at,
+           email, email_key, email_verified, email_token, email_code, email_expires, email_attempts, email_sent_at)
+         VALUES ($1, $2, $3, $4, 0, NULL, '', $5, $6, $7, $8, $9, NULL, $10, 0, $11) RETURNING id`,
+        [name, key, hashPassword(password), status, nowMs,
+          emailValue || null, emailValue || null, requireEmail ? 0 : 1,
+          secrets ? secrets.tokenHash : null, expiresAt, requireEmail ? nowMs : null],
       );
       accountId = Number(inserted.rows[0].id);
+      if (secrets) {
+        await client.query('UPDATE accounts SET email_code=$1 WHERE id=$2', [codeHash(accountId, secrets.code), accountId]);
+      }
       const consumed = await client.query(
         `UPDATE card_keys SET status='used', used_at=$1, account_id=$2
          WHERE code=$3 AND (status='unused' OR (status='used' AND account_id IS NULL))`,
@@ -992,13 +1048,18 @@ export class PgAdminStore {
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
-      if (/duplicate key|unique/i.test(String((error && error.message) || ''))) throw new Error('用户名已存在');
+      const message = String((error && error.message) || '');
+      if (/email_key|idx_accounts_email/i.test(message)) throw new Error('该邮箱已被使用');
+      if (/duplicate key|unique/i.test(message)) throw new Error('用户名已存在');
       throw error;
     } finally {
       client.release();
     }
-    const token = await this._issueToken(accountId, { ua, ip });
-    return { account: await this.getAccount(accountId), token };
+    return {
+      account: await this.getAccount(accountId),
+      token: requireEmail ? null : await this._issueToken(accountId, { ua, ip }),
+      verify: secrets ? { token: secrets.token, code: secrets.code, expiresAt } : null,
+    };
   }
 
   async loginAccount(username, password, { ua, ip } = {}) {
@@ -1008,10 +1069,76 @@ export class PgAdminStore {
     const row = rows[0];
     if (!row || !verifyPassword(password, row.password_hash)) throw new Error('用户名或密码错误');
     if (row.status === 'disabled') throw new Error('账号已停用');
+    if (row.status === 'pending' || (row.email && Number(row.email_verified) !== 1)) {
+      const error = new Error('邮箱未验证，请查收验证邮件或重新发送');
+      error.code = 'EMAIL_UNVERIFIED';
+      error.email = row.email || '';
+      throw error;
+    }
     if (!accountUsable(row)) throw new Error('账号未激活或已过期，请使用激活码续期');
     await this.pool.query('UPDATE accounts SET last_login_at=$1 WHERE id=$2', [now(), row.id]);
     const token = await this._issueToken(row.id, { ua, ip });
     return { account: await this.getAccount(row.id), token };
+  }
+
+  async resendEmailVerification(accountId, verifyTtlMs = 30 * 60000) {
+    const id = Number(accountId);
+    const rows = await this._q('SELECT * FROM accounts WHERE id = $1', [id]);
+    const row = rows[0];
+    if (!row) throw new Error('账号不存在');
+    if (row.status !== 'pending') throw new Error('账号已激活，无需验证');
+    const secrets = verificationSecrets();
+    const nowMs = now();
+    await this.pool.query(
+      `UPDATE accounts SET email_token=$1, email_code=$2, email_expires=$3,
+         email_attempts=0, email_sent_at=$4 WHERE id=$5`,
+      [secrets.tokenHash, codeHash(id, secrets.code), nowMs + verifyTtlMs, nowMs, id],
+    );
+    return { account: await this.getAccount(id), token: secrets.token, code: secrets.code, email: row.email || '' };
+  }
+
+  async findPendingByEmail(email) {
+    const key = normalizeEmail(email);
+    if (!key) return null;
+    const rows = await this._q("SELECT * FROM accounts WHERE email_key = $1 AND status = 'pending'", [key]);
+    return rows[0] || null;
+  }
+
+  async _activateEmail(row) {
+    await this.pool.query(
+      `UPDATE accounts SET status='active', email_verified=1, email_token=NULL,
+         email_code=NULL, email_expires=NULL, email_attempts=0 WHERE id=$1`,
+      [Number(row.id)],
+    );
+    return this.getAccount(row.id);
+  }
+
+  async verifyEmailByToken(token, { ua, ip } = {}) {
+    if (!token) throw new Error('验证链接无效或已过期');
+    const rows = await this._q("SELECT * FROM accounts WHERE email_token = $1 AND status = 'pending'", [tokenHash(String(token))]);
+    const row = rows[0];
+    if (!row || !row.email_expires || Number(row.email_expires) <= now()) {
+      throw new Error('验证链接无效或已过期，请重新发送验证邮件');
+    }
+    const account = await this._activateEmail(row);
+    return { account, token: await this._issueToken(row.id, { ua, ip }) };
+  }
+
+  async verifyEmailByCode(email, code, { ua, ip } = {}) {
+    const key = normalizeEmail(email);
+    const value = str(code, 12).replace(/\s+/g, '');
+    if (!key || !/^\d{6}$/.test(value)) throw new Error('请输入 6 位邮箱验证码');
+    const rows = await this._q("SELECT * FROM accounts WHERE email_key = $1 AND status = 'pending'", [key]);
+    const row = rows[0];
+    if (!row) throw new Error('验证码无效或账号已激活');
+    if (Number(row.email_attempts) >= 8) throw new Error('尝试次数过多，请重新发送验证邮件');
+    if (!row.email_expires || Number(row.email_expires) <= now()) throw new Error('验证码已过期，请重新发送验证邮件');
+    if (codeHash(Number(row.id), value) !== row.email_code) {
+      await this.pool.query('UPDATE accounts SET email_attempts = email_attempts + 1 WHERE id=$1', [Number(row.id)]);
+      throw new Error('验证码不正确');
+    }
+    const account = await this._activateEmail(row);
+    return { account, token: await this._issueToken(row.id, { ua, ip }) };
   }
 
   async renewAccount(accountId, code) {
@@ -1092,7 +1219,8 @@ export class PgAdminStore {
     if (keyword) {
       params.push(`%${keyword.toLowerCase()}%`);
       params.push(`%${keyword}%`);
-      where.push('(username_key LIKE $1 OR note LIKE $2)');
+      params.push(`%${keyword.toLowerCase()}%`);
+      where.push('(username_key LIKE $1 OR note LIKE $2 OR email_key LIKE $3)');
     }
     const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const size = Math.max(1, Math.min(100, Math.trunc(Number(pageSize) || 20)));
@@ -1188,7 +1316,7 @@ export class PgAdminStore {
     const cardStats = await this._q('SELECT status, count(*) AS n FROM card_keys GROUP BY status');
     const cards = { unused: 0, used: 0, disabled: 0 };
     for (const row of cardStats) if (row.status in cards) cards[row.status] = row.n;
-    const [vods, queries, ads, carousel, navAds, accountsTotal, accountsDisabled, accountsActive] = await Promise.all([
+    const [vods, queries, ads, carousel, navAds, accountsTotal, accountsDisabled, accountsActive, accountsPending] = await Promise.all([
       count('SELECT count(*) AS n FROM vods'),
       count('SELECT count(*) AS n FROM queries'),
       count('SELECT count(*) AS n FROM ads'),
@@ -1197,6 +1325,7 @@ export class PgAdminStore {
       count('SELECT count(*) AS n FROM accounts'),
       count("SELECT count(*) AS n FROM accounts WHERE status = 'disabled'"),
       count(`SELECT count(*) AS n FROM accounts WHERE status = 'active' AND (permanent = 1 OR (expires_at IS NOT NULL AND expires_at > ${now()}))`),
+      count("SELECT count(*) AS n FROM accounts WHERE status = 'pending'"),
     ]);
     return {
       vods, queries, ads, carousel, navAds, cards,
@@ -1204,7 +1333,8 @@ export class PgAdminStore {
       accounts: {
         total: accountsTotal,
         active: accountsActive,
-        expired: Math.max(0, accountsTotal - accountsActive - accountsDisabled),
+        pending: accountsPending,
+        expired: Math.max(0, accountsTotal - accountsActive - accountsDisabled - accountsPending),
         disabled: accountsDisabled,
       },
     };

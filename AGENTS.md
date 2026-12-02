@@ -25,7 +25,7 @@
 - `/play.m3u8`、`/resolve`：同源播放链接（`?id=<id>&p=<sequence>`）与播放地址解析
 - `/api/vod/tvbox`：TVBox 配置，线上正确端点（不是 `/tvbox.json`）
 - `/api/site`、`/api/ads?slot=carousel|nav`：前台站点配置与广告位
-- `/api/auth/register|login|logout|renew`、`/api/auth/me`：账号注册/登录/登出/续期；网页用 HttpOnly Cookie `qy_auth`，TVBox 用 `?token=`、`X-Auth-Token` 或 `Authorization: Bearer`；鉴权顺序 `?token=` → `X-Auth-Token` → Bearer → `qy_auth` Cookie
+- `/api/auth/register|login|logout|renew`、`/api/auth/me`：账号注册/登录/登出/续期；注册需邮箱验证（Resend 发信），`POST /api/auth/verify-email`（6 位验证码）或 `GET /api/auth/verify-email?token=`（一键链接）完成验证，`POST /api/auth/resend-verification` 重发；网页用 HttpOnly Cookie `qy_auth`，TVBox 用 `?token=`、`X-Auth-Token` 或 `Authorization: Bearer`；鉴权顺序 `?token=` → `X-Auth-Token` → Bearer → `qy_auth` Cookie
 - `/api/card/verify?code=`：激活码有效性查询（只查不核销）；卡密仅用于注册/续期激活
 - `/api/health`：健康检查
 
@@ -62,6 +62,11 @@
 - `REQUIRE_CARD`：默认开启（`!== '0'`）。开启后片库列表/详情/搜索/TVBox 配置/播放解析/直播均需有效账号 token；关闭则公开访问
 - `LEGACY_CARD_AUTH`：默认 `1`，允许旧 `?code=` 卡密过渡访问；存量客户端全部换成 `?token=` 后可设 `0`
 - `AUTH_TOKEN_TTL_DAYS`：账号 token 有效期天数，默认 180
+- `EMAIL_VERIFY`：默认开启；设 `0` 关闭注册邮箱验证（仅本地调试/应急）
+- `RESEND_API_KEY`：Resend 邮件服务 API Key（Worker secret）；未配置时线上注册返回 502
+- `RESEND_FROM`：发件人，如 `趣影 <no-reply@mail.example.com>`，域名需在 Resend 验证
+- `EMAIL_VERIFY_TTL_MIN`：验证码/链接有效期分钟数，默认 30
+- `EMAIL_VERIFY_DEV_ECHO`：本地无 Resend Key 时回显验证码到响应，默认关闭（Workers 不生效）
 - `PUBLIC_URL`：对外域名，用于生成 TVBox api 与播放链接；未设置时按请求 Host 推断
 - `LIVE_CACHE_TTL_MS`：直播快照内存+数据库有效期，默认 86400000（24h）；`LIVE_COLD_WAIT_MS`：冷启动首个请求同步等待采集的上限
 - `PORT`：本地监听端口，默认 8000（Worker 不使用）

@@ -11,6 +11,7 @@ const ADMIN_METHODS = [
   'verifyCard', 'overview',
   'registerAccount', 'loginAccount', 'renewAccount', 'accountFromToken', 'destroyAuthToken',
   'getAccount', 'listAccounts', 'createAccount', 'updateAccount', 'deleteAccount', 'exportAccounts',
+  'resendEmailVerification', 'findPendingByEmail', 'verifyEmailByToken', 'verifyEmailByCode',
   '_legacyCardValid',
   'listManualVods', 'saveManualVod', 'deleteManualVod',
 ];

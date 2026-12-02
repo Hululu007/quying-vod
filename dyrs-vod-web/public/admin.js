@@ -547,7 +547,7 @@
 
   function accountFilterBar() {
     const search = el('input', {
-      placeholder: '搜索用户名或备注…',
+      placeholder: '搜索用户名、邮箱或备注…',
       value: accountQuery,
       onkeydown: (event) => { if (event.key === 'Enter') { accountQuery = event.target.value.trim(); accountPage = 1; renderTab('accounts'); } },
     });
@@ -578,13 +578,16 @@
         const expires = account.permanent ? '永久' : account.expiresAt ? fmtTime(account.expiresAt) : '未激活';
         const state = account.status === 'disabled'
           ? { text: '已停用', cls: 'disabled' }
-          : account.permanent
-            ? { text: '永久', cls: 'on' }
-            : account.expiresAt && account.expiresAt > Date.now()
-              ? { text: `剩 ${account.daysLeft} 天`, cls: 'on' }
-              : { text: '已过期', cls: 'used' };
+          : account.status === 'pending'
+            ? { text: '待邮箱验证', cls: 'used' }
+            : account.permanent
+              ? { text: '永久', cls: 'on' }
+              : account.expiresAt && account.expiresAt > Date.now()
+                ? { text: `剩 ${account.daysLeft} 天`, cls: 'on' }
+                : { text: '已过期', cls: 'used' };
         return el('tr', {}, [
           el('td', {}, el('span', { class: 'code' }, account.username)),
+          el('td', {}, account.email || '—'),
           el('td', {}, el('span', { class: `badge ${state.cls}` }, state.text)),
           el('td', {}, expires),
           el('td', {}, account.note || '—'),
@@ -641,7 +644,7 @@
       host.appendChild(el('h3', {}, `账号列表（${data.total}）`));
       host.appendChild(data.list.length
         ? el('div', { class: 'table-wrap' }, el('table', { class: 'data' }, [
-            el('thead', {}, el('tr', {}, ['用户名', '状态', '有效期', '备注', '创建时间', '操作'].map((h) => el('th', {}, h)))),
+            el('thead', {}, el('tr', {}, ['用户名', '邮箱', '状态', '有效期', '备注', '创建时间', '操作'].map((h) => el('th', {}, h)))),
             el('tbody', {}, rows),
           ]))
         : el('div', { class: 'empty' }, '暂无账号'));
