@@ -63,8 +63,10 @@
 - `LEGACY_CARD_AUTH`：默认 `1`，允许旧 `?code=` 卡密过渡访问；存量客户端全部换成 `?token=` 后可设 `0`
 - `AUTH_TOKEN_TTL_DAYS`：账号 token 有效期天数，默认 180
 - `EMAIL_VERIFY`：默认开启；设 `0` 关闭注册邮箱验证（仅本地调试/应急）
-- `RESEND_API_KEY`：Resend 邮件服务 API Key（Worker secret）；未配置时线上注册返回 502
-- `RESEND_FROM`：发件人，如 `趣影 <no-reply@mail.example.com>`，域名需在 Resend 验证
+- `DNSHE_TOKEN`：DNSHE 邮箱（mail.v.cd）OpenAPI Token（Worker secret），与 `DNSHE_MAILBOX_ID` 同时配置后作为首选发信通道
+- `DNSHE_MAILBOX_ID`：DNSHE 发信邮箱的 mailboxId，如 `mbx_...`；免费域名无法在 Resend 验证时用它发信
+- `RESEND_API_KEY`：Resend 邮件服务 API Key（Worker secret），DNSHE 未配置时兜底；两者都缺时线上注册返回 503
+- `RESEND_FROM`：Resend 发件人，如 `趣影 <no-reply@mail.example.com>`，域名需在 Resend 验证
 - `EMAIL_VERIFY_TTL_MIN`：验证码/链接有效期分钟数，默认 30
 - `EMAIL_VERIFY_DEV_ECHO`：本地无 Resend Key 时回显验证码到响应，默认关闭（Workers 不生效）
 - `PUBLIC_URL`：对外域名，用于生成 TVBox api 与播放链接；未设置时按请求 Host 推断

@@ -132,6 +132,9 @@ const EMAIL_VERIFY = ENV.EMAIL_VERIFY !== '0';
 // Resend 邮件服务：Workers 不能直连 SMTP，走 Resend HTTP API。
 const RESEND_API_KEY = String(ENV.RESEND_API_KEY || '').trim();
 const RESEND_FROM = String(ENV.RESEND_FROM || '').trim() || '趣影 <no-reply@quying.de5.net>';
+// DNSHE 邮箱（mail.v.cd）OpenAPI：免费域名无法在 Resend 验证时的发信通道，优先级高于 Resend。
+const DNSHE_TOKEN = String(ENV.DNSHE_TOKEN || '').trim();
+const DNSHE_MAILBOX_ID = String(ENV.DNSHE_MAILBOX_ID || '').trim();
 const EMAIL_VERIFY_TTL_MS = Math.max(5, Number(ENV.EMAIL_VERIFY_TTL_MIN) || 30) * 60000;
 // 本地开发无邮件服务时，把验证码/链接回显到响应，便于自测；Workers 永不开。
 const EMAIL_DEV_ECHO = !isWorkers && ENV.EMAIL_VERIFY_DEV_ECHO === '1';
@@ -2569,21 +2572,45 @@ function adminErrorText(error) {
 
 const AUTH_COOKIE_MAX_AGE = 180 * 24 * 3600;
 
-// 邮箱验证邮件正文：同时提供一键链接与 6 位验证码。
+// 邮箱验证邮件正文：验证码优先展示（QQ 等邮箱会拦截免费域名的外链，
+// 验证码不受影响），一键链接作为次选方案。
 function verificationEmailHtml(username, code, link) {
   const minutes = Math.max(5, Math.round(EMAIL_VERIFY_TTL_MS / 60000));
   return `<!doctype html><html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#222;line-height:1.7">
   <p>${username}，你好：</p>
-  <p>感谢注册趣影。请在 ${minutes} 分钟内完成邮箱验证：</p>
+  <p>感谢注册趣影。请在 ${minutes} 分钟内完成邮箱验证。</p>
+  <p>请回到注册页面输入验证码：</p>
+  <p style="margin:6px 0 18px"><b style="font-size:30px;letter-spacing:8px;color:#ff5c7a">${code}</b></p>
+  <p>或者点击下方按钮直接验证：</p>
   <p><a href="${link}" style="display:inline-block;padding:10px 18px;background:#ff5c7a;color:#fff;border-radius:8px;text-decoration:none">一键验证邮箱</a></p>
-  <p>如果按钮无法点击，请复制以下链接到浏览器打开：<br><span style="word-break:break-all;color:#666">${link}</span></p>
-  <p>也可以回到注册页面输入验证码：<b style="font-size:22px;letter-spacing:5px">${code}</b></p>
+  <p style="color:#888;font-size:13px">如果按钮无法点击（部分邮箱如 QQ 会拦截外链），请复制以下链接在浏览器中打开：<br><span style="word-break:break-all">${link}</span></p>
   <p>如果不是你本人操作，请忽略此邮件。</p>
   </body></html>`;
 }
 
-// 通过 Resend HTTP API 发送验证邮件；本地无密钥时打印到控制台便于自测。
+// 发送验证邮件：优先 DNSHE（mail.v.cd）OpenAPI，其次 Resend；本地无配置时打印到控制台便于自测。
 async function sendVerificationEmail({ to, username, code, link }) {
+  const subject = '趣影账号邮箱验证';
+  const html = verificationEmailHtml(username, code, link);
+  if (DNSHE_TOKEN && DNSHE_MAILBOX_ID) {
+    const minutes = Math.max(5, Math.round(EMAIL_VERIFY_TTL_MS / 60000));
+    const text = `${username}，你好：\n\n请在 ${minutes} 分钟内完成邮箱验证。\n\n验证码：${code}\n\n请回到注册页面输入验证码。也可以打开下面的链接直接验证：\n${link}\n\n如果不是你本人操作，请忽略此邮件。`;
+    const response = await fetch('https://mail.v.cd/api/open/v1/send', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${DNSHE_TOKEN}`,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
+      body: JSON.stringify({ mailboxId: DNSHE_MAILBOX_ID, to: [to], subject, html, text }),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      console.warn(`[quying] dnshe mail failed ${response.status}: ${String(detail).slice(0, 200)}`);
+      throw new Error(`验证邮件发送失败（${response.status}），请稍后重试`);
+    }
+    return {};
+  }
   if (!RESEND_API_KEY) {
     if (isWorkers) throw new Error('邮件服务未配置，请联系站长');
     console.log(`[quying][email] to=${to} code=${code} link=${link}`);
@@ -2595,8 +2622,8 @@ async function sendVerificationEmail({ to, username, code, link }) {
     body: JSON.stringify({
       from: RESEND_FROM,
       to: [to],
-      subject: '趣影账号邮箱验证',
-      html: verificationEmailHtml(username, code, link),
+      subject,
+      html,
     }),
   });
   if (!response.ok) {
@@ -2691,8 +2718,8 @@ async function handleAccountAuth(req, res, p, url) {
       throttleHit(req, bucket, 10 * 60 * 1000);
       const body = (await readJsonBody(req)) || {};
       if (p === '/api/auth/register') {
-        // 未配置邮件服务时提前拦截，避免先核销激活码再发信失败。
-        if (EMAIL_VERIFY && !RESEND_API_KEY && isWorkers) {
+        // 未配置任一邮件服务时提前拦截，避免先核销激活码再发信失败。
+        if (EMAIL_VERIFY && !RESEND_API_KEY && !(DNSHE_TOKEN && DNSHE_MAILBOX_ID) && isWorkers) {
           sendJson(res, 503, { ok: false, error: '注册暂不可用：邮件服务未配置，请联系站长' });
           return true;
         }
