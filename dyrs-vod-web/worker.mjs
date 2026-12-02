@@ -38,6 +38,14 @@ function isDynamic(pathname) {
   return pathname === '/api' || pathname.startsWith('/api/') || DYNAMIC_EXACT.has(pathname);
 }
 
+// RFC 8288 / RFC 9727：首页 Link 头指向机器可读资源，便于 agent 发现。
+const HOME_LINK = [
+  '</.well-known/api-catalog>; rel="api-catalog"',
+  '</openapi.json>; rel="service-desc"; type="application/openapi+json"',
+  '</>; rel="service-doc"',
+  '</.well-known/acp.json>; rel="describedby"',
+].join(', ');
+
 let appPromise = null;
 function getApp() {
   if (!appPromise) appPromise = import('./server.mjs');
@@ -157,12 +165,23 @@ export default {
           'x-markdown-tokens': String(Math.ceil(HOME_MARKDOWN.length / 4)),
           'Vary': 'Accept',
           'Cache-Control': 'public, max-age=300',
+          'Link': HOME_LINK,
         },
       });
     }
 
     if (!isDynamic(url.pathname)) {
-      return serveStatic(request, env, url);
+      const response = await serveStatic(request, env, url);
+      if (response.ok && (url.pathname === '/' || url.pathname === '/index.html')) {
+        const headers = new Headers(response.headers);
+        headers.set('Link', HOME_LINK);
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        });
+      }
+      return response;
     }
 
     try {

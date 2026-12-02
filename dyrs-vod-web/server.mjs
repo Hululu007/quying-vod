@@ -2032,6 +2032,14 @@ async function resolvePlayback(id, seq, refresh = false) {
   }
 }
 
+// RFC 8288 / RFC 9727：首页 Link 头指向机器可读资源，便于 agent 发现。
+const HOME_LINK = [
+  '</.well-known/api-catalog>; rel="api-catalog"',
+  '</openapi.json>; rel="service-desc"; type="application/openapi+json"',
+  '</>; rel="service-doc"',
+  '</.well-known/acp.json>; rel="describedby"',
+].join(', ');
+
 function serveFile(res, filePath, versioned = false) {
   if (isWorkers) {
     // Workers 下静态文件由 worker.mjs 的 Assets 绑定直接返回，不应走到这里。
@@ -2049,6 +2057,7 @@ function serveFile(res, filePath, versioned = false) {
       writeBody(res, 200, {
         'Content-Type': MIME[ext] || 'application/octet-stream',
         'Cache-Control': cache,
+        ...(path.basename(filePath) === 'index.html' ? { Link: HOME_LINK } : {}),
       }, data);
     });
   }).catch(() => sendJson(res, 500, { ok: false, error: 'static unavailable' }));
