@@ -89,17 +89,12 @@
 
   // ---- 授权卡密：本地存储 + 所有本站 API 请求自动透传 ----
   const CARD_KEY = 'qy_card_code';
-  // 卡密仅前 2 后 2 可见，其余打码：用于前台展示（配置地址、JSON 预览、弹窗），
-  // 复制/请求仍用完整卡密，不影响功能。
-  function maskCard(c) {
-    const s = String(c || '');
-    if (!s) return '';
-    return s.length <= 6 ? '••••••' : `${s.slice(0, 2)}••••••••${s.slice(-2)}`;
-  }
-  function maskCardInText(text) {
+  // 前台仅作展示：配置地址与 JSON 预览里的卡密统一替换为「授权卡密」占位，
+  // 复制/请求仍使用完整卡密，不影响功能。
+  function cardPlaceholderText(text) {
     const c = cardCode();
-    if (!c) return text;
-    return String(text).split(c).join(maskCard(c));
+    if (!c) return String(text);
+    return String(text).split(encodeURIComponent(c)).join('授权卡密').split(c).join('授权卡密');
   }
   const DEVICE_KEY = 'qy_device_id';
   function cardCode() {
@@ -1493,7 +1488,7 @@
     }
     const row = el('div', { class: 'copy-row' });
     const cfgUrl = `${location.origin}/api/vod/tvbox${card ? '?code=' + encodeURIComponent(card) : ''}`;
-    row.appendChild(el('code', {}, maskCardInText(cfgUrl)));
+    row.appendChild(el('code', {}, cardPlaceholderText(cfgUrl)));
     const copyBtn = el('button', { class: 'btn', onclick: async () => {
       try { await navigator.clipboard.writeText(cfgUrl); copyBtn.textContent = '已复制 ✓'; setTimeout(() => copyBtn.textContent = '复制', 1500); }
       catch { copyBtn.textContent = '复制失败'; }
@@ -1516,7 +1511,7 @@
     panel.appendChild(pre);
     try {
       const data = await api('/api/vod/tvbox');
-      pre.textContent = maskCardInText(JSON.stringify(data, null, 2));
+      pre.textContent = cardPlaceholderText(JSON.stringify(data, null, 2));
     } catch (e) {
       pre.textContent = `加载失败：${e.message}`;
     }
