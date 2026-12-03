@@ -204,6 +204,8 @@ HTTP 线路不会在这里丢弃：前端会优先选 HTTPS，HTTP 线路通过 
   同 URL 并发请求合并为一次抓取；缓存过期但 `LIVE_PL_STALE_TTL_MS`（默认 60s）内，上游失败时回退最近一份
   成功清单续播（`X-Live-Cache: stale`）；命中/未命中/回退通过 `X-Live-Cache` 响应头标记。
   缓存的是上游原文、签名改写逐次进行，签名密钥轮换不会使缓存失效；
+  Workers 上进程内 Map 按 isolate 隔离、命中率低，额外用 Cloudflare Cache API（`caches.default`，
+  colo 级、跨 isolate 共享）存一份原文，TTL 与内存缓存一致（`X-Live-Cache: edge`）；Node 部署自动跳过；
 - 返回 `application/x-mpegURL`，30 秒客户端缓存。
 
 ### 6.2 `/live-seg`

@@ -4166,6 +4166,32 @@ async function handleRequest(req, res) {
       // 4s 内的重复请求直接命中；上游失败时回退最近一份成功清单（stale），
       // 避免一次抖动就让整条线路显示不可播。缓存的是上游原文，改写（签名）逐次进行，
       // 这样签名密钥轮换不会让缓存里的旧签名失效。
+      // Workers 上进程内 Map 按 isolate 隔离，命中率低；额外用 Cloudflare Cache API
+      // （colo 级、跨 isolate 共享）存一份原文，TTL 与内存缓存一致。
+      const edgeMaxAge = Math.max(1, Math.ceil(LIVE_PL_CACHE_TTL_MS / 1000));
+      const edgeCacheKey = (typeof caches !== 'undefined' && caches && caches.default)
+        ? new URL(`${p}?url=${encodeURIComponent(raw)}`, base)
+        : null;
+      const edgeCachePut = async (text) => {
+        if (!edgeCacheKey) return;
+        try {
+          await caches.default.put(edgeCacheKey, new Response(Buffer.from(text), {
+            headers: {
+              'Content-Type': 'application/x-mpegURL; charset=utf-8',
+              'Cache-Control': `public, max-age=${edgeMaxAge}`,
+            },
+          }));
+        } catch { /* 边缘缓存写入失败不影响主流程 */ }
+      };
+      if (edgeCacheKey) {
+        try {
+          const edgeHit = await caches.default.match(edgeCacheKey);
+          if (edgeHit) {
+            await sendPlaylist(await edgeHit.text(), 'edge');
+            return;
+          }
+        } catch { /* 边缘缓存读取失败走内存/上游 */ }
+      }
       const entry = livePlCache.get(raw);
       if (entry && entry.expires > Date.now()) {
         await sendPlaylist(entry.text, 'hit');
@@ -4199,6 +4225,7 @@ async function handleRequest(req, res) {
       if (!result.error && result.text) {
         const now = Date.now();
         livePlCache.set(raw, { text: result.text, expires: now + LIVE_PL_CACHE_TTL_MS, staleUntil: now + LIVE_PL_CACHE_TTL_MS + LIVE_PL_STALE_TTL_MS });
+        await edgeCachePut(result.text);
         await sendPlaylist(result.text, 'miss');
         return;
       }
