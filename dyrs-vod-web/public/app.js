@@ -669,7 +669,45 @@
         await loadPortalSection(title, desc, params);
       }
       await loadChannelPreview();
+      idleWarm(() => warmPosters());
     })();
+  }
+
+  // ---- 后台缓存预热 ----
+  // 列表接口 60min、海报 30 天 immutable（R2/KV → CF edge → 浏览器三层缓存）。
+  // 空闲时把「下一页列表」和「视口下方两屏海报」提前拉一遍：翻页与滚动全部命中缓存、
+  // 零等待；Workers 侧 R2/KV 海报缓存也被捂热——第一个用户加载过，后续用户都走缓存。
+  const idleWarm = window.requestIdleCallback || ((fn) => setTimeout(fn, 1200));
+  const listPrefetch = new Map(); // 列表 URL → 预取到的 JSON（翻页命中直接用）
+  const listPrefetchBusy = new Set();
+
+  function homeListUrl(pg) {
+    const yearParam = /^\d{4}$/.test(state.year) ? `&year=${state.year}` : '';
+    return `/api/vod/list?pg=${pg}${state.t ? '&t=' + encodeURIComponent(state.t) : ''}${yearParam}`;
+  }
+
+  function prefetchNextList() {
+    if (state.view !== 'home' || state.pg >= state.pageCount) return;
+    const url = homeListUrl(state.pg + 1);
+    if (listPrefetch.has(url) || listPrefetchBusy.has(url)) return;
+    listPrefetchBusy.add(url);
+    api(url)
+      .then((data) => {
+        listPrefetch.set(url, data);
+        while (listPrefetch.size > 3) listPrefetch.delete(listPrefetch.keys().next().value);
+      })
+      .catch(() => { /* 预热失败静默：正常加载路径会重试 */ })
+      .finally(() => listPrefetchBusy.delete(url));
+  }
+
+  // 把视口下方两屏的海报提前拉起（懒加载之外的兜底）：填满浏览器/边缘缓存，
+  // 用户滚到时已是命中状态。只在空闲时跑，不与首屏资源争抢。
+  function warmPosters(limit = 24) {
+    const imgs = Array.from(document.querySelectorAll('.poster-img')).filter((img) => img.dataset.src);
+    for (let i = 0; i < imgs.length && i < limit; i += 1) {
+      imgs[i].src = imgs[i].dataset.src;
+      delete imgs[i].dataset.src;
+    }
   }
 
   async function loadListInto(wrap) {
@@ -678,8 +716,9 @@
     clear(wrap);
     wrap.appendChild(spinner('加载中…（上游较慢时约 5–10 秒）'));
     try {
-      const yearParam = /^\d{4}$/.test(state.year) ? `&year=${state.year}` : '';
-      const data = await api(`/api/vod/list?pg=${state.pg}${state.t ? '&t=' + encodeURIComponent(state.t) : ''}${yearParam}`);
+      const url = homeListUrl(state.pg);
+      // 后台预热命中：翻页时数据已在内存，直接渲染，不再等接口。
+      const data = listPrefetch.get(url) || await api(url);
       state.list = Array.isArray(data.list) ? data.list : [];
       state.total = Number(data.total) || 0;
       state.pageCount = Number(data.pagecount) || 1;
@@ -708,6 +747,8 @@
         const pager = state.list.length ? renderPager() : null;
         if (pager) pagerHost.appendChild(pager);
       }
+      // 后台缓存预热：翻页数据与下方两屏海报趁空闲提前拉，翻页/滚动零等待。
+      idleWarm(() => { warmPosters(); prefetchNextList(); });
     }
   }
 
@@ -2088,8 +2129,7 @@
     loadNavAd();
     renderHome();
     // 空闲预热播放器：用户浏览首页这几秒就把 hls.js 下载好，进直播点台时零等待。
-    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 2000));
-    idle(() => ensureHls().catch(() => {}));
+    idleWarm(() => ensureHls().catch(() => {}));
   }
 
   boot();

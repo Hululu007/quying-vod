@@ -66,3 +66,12 @@ test('首页海报懒加载：离屏不请求、首屏优先、进场淡入', ()
   assert.match(styles, /\.poster-img/);
   assert.match(styles, /\.poster-img\.ready \{ opacity: 1; \}/);
 });
+
+test('首页后台缓存预热：空闲预取下一页列表与下方两屏海报', () => {
+  assert.match(app, /const listPrefetch = new Map/);
+  assert.match(app, /function homeListUrl/);
+  assert.match(app, /function prefetchNextList/);
+  assert.match(app, /function warmPosters/);
+  assert.match(app, /listPrefetch\.get\(url\) \|\| await api\(url\)/);
+  assert.match(app, /requestIdleCallback/);
+});
