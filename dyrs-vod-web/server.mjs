@@ -181,6 +181,41 @@ const LIVE_CACHE_TTL_MS = Math.max(0, Number(ENV.LIVE_CACHE_TTL_MS ?? '86400000'
 // 冷启动保护：进程刚起来、快照还没采完时，首个请求最多同步等待这么久；
 // 超时就先回 collecting 占位，把采集留在后台继续，避免整套采集撞上网关 30s 超时变成 504。
 const LIVE_COLD_WAIT_MS = Math.max(0, Number(ENV.LIVE_COLD_WAIT_MS ?? '8000') || 0);
+// ---- 直播播放缓存（/live-proxy.m3u8 清单 + /live-seg 分片）----
+// 直播清单是滑动窗口，浏览器/hls.js 每隔一个 targetduration 就会重新拉取，
+// 前端健康探测也会集中打一遍 lines[0]；用 4s 短缓存 + 并发合并削峰，
+// 上游超时/失败时回退最近一份成功清单（stale），避免一次抖动直接断流。
+const LIVE_PL_CACHE_TTL_MS = Math.max(0, Number(ENV.LIVE_PL_CACHE_TTL_MS ?? '4000') || 0);
+const LIVE_PL_STALE_TTL_MS = Math.max(0, Number(ENV.LIVE_PL_STALE_TTL_MS ?? '60000') || 0);
+// 直播分片一旦发布就不再变化，切台/重试/重连都会重复请求同一地址：
+// 内存缓存 60s（键在 /live-seg 里带签名，天然不会串台），总量与单片设上限防内存膨胀。
+const LIVE_SEG_CACHE_TTL_MS = Math.max(0, Number(ENV.LIVE_SEG_CACHE_TTL_MS ?? '60000') || 0);
+const LIVE_SEG_CACHE_MAX_ITEM = Math.max(65536, Number(ENV.LIVE_SEG_CACHE_MAX_ITEM ?? '8388608') || 0);
+const LIVE_SEG_CACHE_MAX_BYTES = Math.max(LIVE_SEG_CACHE_MAX_ITEM, Number(ENV.LIVE_SEG_CACHE_MAX_BYTES ?? '67108864') || 0);
+// url -> { body, expires, staleUntil }（直播清单，按目标地址缓存）
+const livePlCache = new Map();
+// url -> Promise（清单/分片共用）：同一时间的并发请求合并为一次上游抓取。
+const liveMediaInflight = new Map();
+// url -> { body, expires }（直播分片，插入序即淘汰序）
+const liveSegCache = new Map();
+let liveSegCacheBytes = 0;
+
+function liveSegCachePut(key, body, expires, contentType) {
+  if (body.length > LIVE_SEG_CACHE_MAX_ITEM) return;
+  const old = liveSegCache.get(key);
+  if (old) {
+    liveSegCacheBytes -= old.body.length;
+    liveSegCache.delete(key);
+  }
+  liveSegCache.set(key, { body, expires, contentType });
+  liveSegCacheBytes += body.length;
+  // 超总量就按插入序淘汰最旧的（Map 迭代顺序即写入顺序），直到回到上限内。
+  while (liveSegCacheBytes > LIVE_SEG_CACHE_MAX_BYTES && liveSegCache.size > 1) {
+    const oldest = liveSegCache.keys().next().value;
+    liveSegCacheBytes -= liveSegCache.get(oldest).body.length;
+    liveSegCache.delete(oldest);
+  }
+}
 // 启动即预热直播快照（仅长驻进程，Vercel 每请求冷启动不适用）。
 const LIVE_WARMUP = ENV.LIVE_WARMUP !== '0';
 const LIVE_SOURCES = ENV.LIVE_SOURCES
@@ -513,6 +548,21 @@ function coolHost(key, ms) {
   if (ms > 0) hostCooldowns.set(key, Date.now() + ms);
 }
 
+// 直播源清单按完整 URL 冷却（与 VOD 的 origin 级冷却分开）：
+// 同一主机常挂多个分类清单（iptv-org 8 个分类），一个失败不能连带整族被跳过。
+const liveUrlCooldowns = new Map();
+function liveUrlCooling(url) {
+  const until = liveUrlCooldowns.get(url) || 0;
+  if (!until) return false;
+  if (until > Date.now()) return true;
+  liveUrlCooldowns.delete(url);
+  return false;
+}
+
+function coolLiveUrl(url, ms) {
+  if (ms > 0) liveUrlCooldowns.set(url, Date.now() + ms);
+}
+
 function upstreamFailure(message, { blocked = false } = {}) {
   const error = new Error(message);
   error.hostCool = true;
@@ -821,7 +871,9 @@ const liveCollector = new LiveCollector({
   },
   fetchText: async (target) => {
     const origin = new URL(target).origin;
-    if (hostCooling(origin)) throw new Error('直播源冷却中');
+    // 冷却按完整 URL 记：iptv-org 等家族源同主机多个分类清单，
+    // 按 origin 冷却会让一个源超时连带整族被跳过（体育/少儿/国际分组直接空）。
+    if (liveUrlCooling(target)) throw new Error('直播源冷却中');
     await hostSlot(origin);
     const r = await httpGetText(target, {
       headers: { 'User-Agent': UA, Accept: 'application/x-mpegURL,text/plain,*/*', 'Accept-Encoding': 'identity' },
@@ -830,7 +882,7 @@ const liveCollector = new LiveCollector({
       followRedirects: true,
     });
     if (r.error || r.status < 200 || r.status >= 300) {
-      coolHost(origin, UPSTREAM_COOLDOWN_MS);
+      coolLiveUrl(target, UPSTREAM_COOLDOWN_MS);
       throw new Error(r.error || `HTTP ${r.status}`);
     }
     if (!r.body || r.body.length > 40 * 1024 * 1024) throw new Error('直播清单为空或过大');
@@ -4100,22 +4152,62 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, error: 'host not in live catalog' });
         return;
       }
-      const r = await httpGetText(target.toString(), {
-        headers: { 'User-Agent': UA, Accept: 'application/x-mpegURL,*/*' },
-        timeout: LIVE_FETCH_TIMEOUT_MS,
-        deadline: Date.now() + LIVE_FETCH_TIMEOUT_MS,
-        followRedirects: true,
-      });
-      if (r.error || r.status < 200 || r.status >= 300) { sendJson(res, 502, { ok: false, error: 'manifest unavailable' }); return; }
-      let body = (r.body || Buffer.alloc(0)).toString('utf8');
-      if (!body.replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U')) { sendJson(res, 400, { ok: false, error: 'not an m3u8' }); return; }
-      const secret = await liveSegSecret();
-      body = rewriteM3u8Segments(body, base, target.toString(), (seg) => liveSegSig(secret, seg));
-      writeBody(res, 200, {
-        'Content-Type': 'application/x-mpegURL; charset=utf-8',
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=30',
-      }, Buffer.from(body));
+      const sendPlaylist = async (text, cacheState) => {
+        const sec = await liveSegSecret();
+        const body = rewriteM3u8Segments(text, base, target.toString(), (seg) => liveSegSig(sec, seg));
+        writeBody(res, 200, {
+          'Content-Type': 'application/x-mpegURL; charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'public, max-age=30',
+          'X-Live-Cache': cacheState,
+        }, Buffer.from(body));
+      };
+      // 直播清单短缓存 + 并发合并：前端健康探测会集中请求同一条线路，
+      // 4s 内的重复请求直接命中；上游失败时回退最近一份成功清单（stale），
+      // 避免一次抖动就让整条线路显示不可播。缓存的是上游原文，改写（签名）逐次进行，
+      // 这样签名密钥轮换不会让缓存里的旧签名失效。
+      const entry = livePlCache.get(raw);
+      if (entry && entry.expires > Date.now()) {
+        await sendPlaylist(entry.text, 'hit');
+        return;
+      }
+      let pending = liveMediaInflight.get(`pl:${raw}`);
+      if (!pending) {
+        pending = (async () => {
+          try {
+            const r = await httpGetText(target.toString(), {
+              headers: { 'User-Agent': UA, Accept: 'application/x-mpegURL,*/*' },
+              timeout: LIVE_FETCH_TIMEOUT_MS,
+              deadline: Date.now() + LIVE_FETCH_TIMEOUT_MS,
+              followRedirects: true,
+              // 直播清单经常 302 跳签名 CDN 地址；不跟随的话这类线路一律误判不可播。
+              redirectAllowed: () => true,
+            });
+            if (r.error || r.status < 200 || r.status >= 300) return { error: r.error || `HTTP ${r.status}` };
+            const text = (r.body || Buffer.alloc(0)).toString('utf8');
+            if (!text.replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U')) return { error: 'not an m3u8' };
+            return { text };
+          } catch (error) {
+            return { error: String((error && error.message) || error) };
+          }
+        })();
+        liveMediaInflight.set(`pl:${raw}`, pending);
+        const cleanup = () => liveMediaInflight.delete(`pl:${raw}`);
+        pending.then(cleanup, cleanup);
+      }
+      const result = await pending;
+      if (!result.error && result.text) {
+        const now = Date.now();
+        livePlCache.set(raw, { text: result.text, expires: now + LIVE_PL_CACHE_TTL_MS, staleUntil: now + LIVE_PL_CACHE_TTL_MS + LIVE_PL_STALE_TTL_MS });
+        await sendPlaylist(result.text, 'miss');
+        return;
+      }
+      if (entry && entry.staleUntil > Date.now()) {
+        await sendPlaylist(entry.text, 'stale');
+        return;
+      }
+      livePlCache.delete(raw);
+      sendJson(res, 502, { ok: false, error: 'manifest unavailable' });
       return;
     }
     // /live-seg：只接受服务端改写过、带有效签名的分片地址
@@ -4125,6 +4217,52 @@ async function handleRequest(req, res) {
       sendJson(res, 403, { ok: false, error: 'invalid signature' });
       return;
     }
+    // 分片内存缓存：切台再切回、hls.js 重试、多播放器并发都命中；
+    // 分片一旦发布就不再变化，60s TTL 足够覆盖重连与切台，总量/单片设上限防内存膨胀。
+    const segHit = liveSegCache.get(raw);
+    if (segHit) {
+      if (segHit.expires > Date.now()) {
+        writeBody(res, 200, {
+          'Content-Type': segHit.contentType || 'video/mp2t',
+          'Cache-Control': 'public, max-age=60',
+          'Access-Control-Allow-Origin': '*',
+          'X-Live-Cache': 'hit',
+        }, segHit.body);
+        return;
+      }
+      liveSegCache.delete(raw);
+      liveSegCacheBytes -= segHit.body.length;
+    }
+    let segPending = liveMediaInflight.get(`seg:${raw}`);
+    if (!segPending) {
+      segPending = (async () => {
+        try {
+          const r = await httpGetText(raw, { headers: { 'User-Agent': UA, Accept: '*/*' }, timeout: 15000 });
+          if (r.error || r.status < 200 || r.status >= 300) return null;
+          const body = r.body || Buffer.alloc(0);
+          if (!body.length) return null;
+          const contentType = String((r.headers && r.headers['content-type']) || 'video/mp2t');
+          liveSegCachePut(raw, body, Date.now() + LIVE_SEG_CACHE_TTL_MS, contentType);
+          return { body, contentType };
+        } catch {
+          return null;
+        }
+      })();
+      liveMediaInflight.set(`seg:${raw}`, segPending);
+      const cleanupSeg = () => liveMediaInflight.delete(`seg:${raw}`);
+      segPending.then(cleanupSeg, cleanupSeg);
+    }
+    const segResult = await segPending;
+    if (segResult && segResult.body && segResult.body.length) {
+      writeBody(res, 200, {
+        'Content-Type': segResult.contentType || 'video/mp2t',
+        'Cache-Control': 'public, max-age=60',
+        'Access-Control-Allow-Origin': '*',
+        'X-Live-Cache': 'miss',
+      }, segResult.body);
+      return;
+    }
+    // 缓存与直取都失败时保留原有管道行为（含 302 直连兜底）。
     await pipeUpstream(raw, res, { timeout: 15000 });
     return;
   }

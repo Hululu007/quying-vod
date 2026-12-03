@@ -1517,7 +1517,8 @@
         || (a === start ? -1 : b === start ? 1 : a - b))
       .slice(0, 5);
     liveStatus('正在检测可用线路…');
-    const results = await Promise.all(order.map((i) => probeLiveUrl(lines[i].url, 5000)));
+    // 线上出口拉国内线路常在 5~7s，5s 超时会把可播线路误判为不可播。
+    const results = await Promise.all(order.map((i) => probeLiveUrl(lines[i].url, 6500)));
     if (token !== liveState.token) return -1;
     const healthy = order.find((_, k) => results[k]);
     return healthy === undefined ? -1 : healthy;
@@ -1558,8 +1559,9 @@
         cursor += 1;
         // 并行探测该频道全部线路（最多 5 条），任一可用即视为可用；
         // 避免"首两条死、第三条活"的频道被误标失效。
+        // 线上出口（Workers）拉国内线路常在 5~7s 才返回，超时给到 6.5s，减少误标。
         const probes = await Promise.all(
-          channel.lines.slice(0, 5).map((line) => probeLiveUrl(line.url, 5000)),
+          channel.lines.slice(0, 5).map((line) => probeLiveUrl(line.url, 6500)),
         );
         if (request !== liveState.request) return;
         liveState.health.set(channel.id, probes.some(Boolean));
@@ -1582,7 +1584,7 @@
       let badge = node.querySelector('.live-health');
       if (dead) {
         if (!badge) {
-          badge = el('span', { class: 'live-health', title: '首条线路探测未通过，可能已失效' }, '疑似失效');
+          badge = el('span', { class: 'live-health', title: '该频道多条线路均探测未通过，可能已失效' }, '疑似失效');
           node.appendChild(badge);
         }
       } else if (badge) {

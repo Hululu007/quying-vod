@@ -166,10 +166,10 @@ HTTP 线路不会在这里丢弃：前端会优先选 HTTPS，HTTP 线路通过 
 
 [server.mjs L560-583](../../dyrs-vod-web/server.mjs#L560-L583) 创建 `LiveCollector`，其 `fetchText`：
 
-- 主机冷却中直接抛错；
-- `hostSlot()` 限速；
+- `hostSlot()` 按 origin 限速（同主机请求间隔 `UPSTREAM_MIN_INTERVAL_MS`）；
 - `httpGetText` 带 `LIVE_FETCH_TIMEOUT_MS` 总 Deadline；
-- 失败冷却该主机；
+- 失败按**完整 URL** 冷却（`liveUrlCooldowns`，`UPSTREAM_COOLDOWN_MS`）——不用 origin 级冷却，
+  否则同主机的分类清单家族（iptv-org 8 个分类）会被一个失败源连带全部跳过；
 - 清单 > 40MB、为空或不以 `#EXTM3U` 开头 → 抛错。
 
 ### 5.2 冷启动保护
@@ -194,18 +194,26 @@ HTTP 线路不会在这里丢弃：前端会优先选 HTTPS，HTTP 线路通过 
 
 ### 6.1 `/live-proxy.m3u8`
 
-[server.mjs L2673-2699](../../dyrs-vod-web/server.mjs#L2673-L2699)：
+[server.mjs 直播代理段](../../dyrs-vod-web/server.mjs)（`p === '/live-proxy.m3u8'` 分支）：
 
 - `liveUrlAllowed(raw)`：只允许 http/https，拒绝内网/localhost（`ALLOW_LOCAL_PROXY=1` 时例外，仅测试）；
-- 抓取清单，校验 `#EXTM3U`；
+- `liveProxyHostSet()`：只代理快照里真实存在的频道主机；
+- 抓取清单，校验 `#EXTM3U`；跟随跨域重定向（`redirectAllowed: () => true`）——直播清单经常 302 跳签名 CDN 地址；
 - [`rewriteM3u8Segments()`](../../dyrs-vod-web/server.mjs#L511-L521) 把所有分片 URI 改写成 `/live-seg?url=...`；
-- 返回 `application/x-mpegURL`，30 秒缓存。
+- **播放缓存**（`livePlCache`）：上游原文缓存 `LIVE_PL_CACHE_TTL_MS`（默认 4s，直播为滑动窗口不能长缓存），
+  同 URL 并发请求合并为一次抓取；缓存过期但 `LIVE_PL_STALE_TTL_MS`（默认 60s）内，上游失败时回退最近一份
+  成功清单续播（`X-Live-Cache: stale`）；命中/未命中/回退通过 `X-Live-Cache` 响应头标记。
+  缓存的是上游原文、签名改写逐次进行，签名密钥轮换不会使缓存失效；
+- 返回 `application/x-mpegURL`，30 秒客户端缓存。
 
 ### 6.2 `/live-seg`
 
 [`pipeUpstream()`](../../dyrs-vod-web/server.mjs#L523-L558)：
 
-- 再次校验协议与私网地址；
+- 只接受服务端改写过、带有效签名的分片地址（`liveSegSig` 校验）；
+- **分片缓存**（`liveSegCache`）：分片一旦发布就不再变化，`LIVE_SEG_CACHE_TTL_MS`（默认 60s）内存缓存，
+  切台再切回/hls.js 重试/多播放器并发都命中；`X-Live-Cache: hit|miss` 标记；
+  单片上限 `LIVE_SEG_CACHE_MAX_ITEM`（8MB，覆盖 1080p 分片）、总量上限 `LIVE_SEG_CACHE_MAX_BYTES`（64MB），超出按写入序淘汰；
 - 302 直接透传；
 - 非 2xx 透传错误；
 - 成功则透传 Content-Type/Length 并流式 pipe；
@@ -265,6 +273,8 @@ HTTP 线路不会在这里丢弃：前端会优先选 HTTPS，HTTP 线路通过 
 ## 9. 已知限制
 
 - 海外部署天然无法访问国内运营商 IPTV 源，只能保留实测可达的海外/公网线路；
+  （2026-12 实测：Cloudflare Workers 出口到国内线路超时率很高——精选清单 713 条经线上 `/live-proxy` 仅约 1/6 可达，
+  同批线路本机直连基本全通；因此「疑似失效」标记大多是出口问题而非线路真死，HTTPS 线路可让浏览器直连规避）
 - 直播分片以 HTTP 为主，服务端中转带宽成本高；
 - 上游清单随时可能失效，精选 `assets` 需要定期重新探测；
 - 频道分组依赖启发式规则，上游乱标时仍可能有个别误分类。

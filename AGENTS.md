@@ -76,6 +76,10 @@
 - `EMAIL_VERIFY_DEV_ECHO`：本地无 Resend Key 时回显验证码到响应，默认关闭（Workers 不生效）
 - `PUBLIC_URL`：对外域名，用于生成 TVBox api 与播放链接；未设置时按请求 Host 推断
 - `LIVE_CACHE_TTL_MS`：直播快照内存+数据库有效期，默认 86400000（24h）；`LIVE_COLD_WAIT_MS`：冷启动首个请求同步等待采集的上限
+- `LIVE_PL_CACHE_TTL_MS`：直播媒体清单（`/live-proxy.m3u8`）内存缓存时长，默认 4000（直播为滑动窗口，只做短缓存削峰，不做长缓存）
+- `LIVE_PL_STALE_TTL_MS`：清单缓存过期后仍可回退服务的时长，默认 60000；上游失败时用最近一份成功清单续播，避免一次抖动整条线路显示不可播
+- `LIVE_SEG_CACHE_TTL_MS`：直播分片（`/live-seg`）内存缓存时长，默认 60000；切台/重试/重连重复请求命中
+- `LIVE_SEG_CACHE_MAX_ITEM` / `LIVE_SEG_CACHE_MAX_BYTES`：分片缓存单片与总字节上限，默认 8MB / 64MB，超出按写入序淘汰（1080p 分片常见 2-4MB，单片上限需覆盖）
 - `PORT`：本地监听端口，默认 8000（Worker 不使用）
 
 ## 上游采集节流
