@@ -238,7 +238,10 @@ HTTP 线路不会在这里丢弃：前端会优先选 HTTPS，HTTP 线路通过 
 
 - `preferredLiveLine(channel)`：优先 HTTPS 线路；
 - `liveLineScore(url)` + `noteLiveHealth(url, ok)`：本地 `localStorage['qy-live-health']` 记录健康分，成功加分、失败扣分，排序时优先高分线路；
-- `probeLiveUrl(url, timeout)`：播放前可探测可达性。
+- `probeLiveUrl(url, timeout)`：经 `/live-proxy.m3u8` 拉清单头部判断可达（线上出口慢，超时 6.5s）；
+- **乐观起播**：`startLivePlayback` 立即播放排序后的最优线路（健康分 + HTTPS 优先，取前 5），
+  探测退到后台只更新健康分——首播不再等最多 6.5s 的探测结果；播放失败时 `failLiveLine`
+  优先跳到后台探测已验证可用的线路，探测未出结果才顺序切换，全挂频道由播放器错误在数秒内反馈。
 
 ### 7.3 播放与错误恢复
 
@@ -247,7 +250,8 @@ HTTP 线路不会在这里丢弃：前端会优先选 HTTPS，HTTP 线路通过 
 - HTTPS 页面下，HTTP 线路自动走 `liveProxy()`（`/live-proxy.m3u8?url=`）；
 - 15 秒连接超时 watchdog；
 - 浏览器原生支持 HLS（Safari）→ 直接 `video.src`；
-- 否则按需加载 `hls.js`，配置：关闭低延迟、`liveSyncDurationCount=3`、`maxBufferLength=20`、`capLevelToPlayerSize=true`、各级超时与重试；
+- 否则按需加载 `hls.js`：**自托管于同源 `/hls.min.js`**（v1.5.20，jsdelivr 在国内慢且不稳，同源省一次 DNS+TLS，CDN 仅兜底），
+  页面加载完空闲预热 + 进入直播页时预热，首播零等待；配置：关闭低延迟、`liveSyncDurationCount=3`、`maxBufferLength=20`、`capLevelToPlayerSize=true`、各级超时与重试；
 - `MANIFEST_PARSED` 时做**编码预检**：
   - `levelVideoCodec(level)` 读取 CODECS；
   - `videoCodecSupported(codec)` 用 `MediaSource.isTypeSupported` 判断；

@@ -15,7 +15,7 @@
 - `dyrs-vod-web/catalog-store.mjs`：本地 SQLite 影片、剧集元数据与查询快照；播放地址不入库
 - `dyrs-vod-web/admin-store.mjs`：本地 SQLite 站点设置、广告位、激活码、账号与管理员会话
 - `dyrs-vod-web/sqlite-compat.mjs`：`node:sqlite` 驱动封装（pragma/exec/prepare/transaction）
-- `dyrs-vod-web/public/`：前端静态页（`index.html`、`app.js`、`styles.css`、`admin.html`、`admin.js`、`admin.css`、`favicon.svg`）
+- `dyrs-vod-web/public/`：前端静态页（`index.html`、`app.js`、`styles.css`、`admin.html`、`admin.js`、`admin.css`、`favicon.svg`、自托管的播放器 `hls.min.js`）
 - `dyrs-vod-web/wrangler.jsonc`：Cloudflare Worker 入口与绑定（Static Assets、Hyperdrive、KV、Cron）
 - `dyrs-vod-web/build.sh`：构建到 `dist/`；`dyrs-vod-web/run.sh`：启动脚本（支持 `-p`，默认 `PORT=8000`）
 - `.coze`：旧平台入口，仅作参考；正式部署走 Cloudflare Workers

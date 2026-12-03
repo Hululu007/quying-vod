@@ -1199,6 +1199,7 @@
     groups: [], channels: [], current: null, lineIndex: 0,
     hls: null, retryTimer: null, watchdog: null, videoCheck: null, stallTimer: null, hlsRetry: 0, failNoted: false, token: 0, request: 0,
     health: new Map(), // channel.id → 首线路是否可用（会话内缓存，避免翻页重复探测）
+    probeResults: {}, // lineIndex → 后台探测是否可用（乐观起播时failLiveLine据此跳过已证实不可用的线路）
   };
   // 冷启动占位：服务端首次采集还没完成时会回 collecting，前端自动轮询，直到拿到真实数据。
   let liveWarmTimer = null;
@@ -1236,17 +1237,27 @@
     }
   }
 
+  // hls.js 自托管在同源 /hls.min.js：jsdelivr 在国内访问慢且不稳定，首播现拉经常几秒到失败；
+  // 同源还省一次 DNS+TLS，失败时才回退 CDN。
+  const HLS_LOCAL_SRC = '/hls.min.js';
+  const HLS_CDN_SRC = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js';
+
+  function loadScriptSrc(src, timeout) {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      const timer = setTimeout(() => { script.remove(); reject(new Error('播放器组件加载超时')); }, timeout);
+      script.onload = () => { clearTimeout(timer); window.Hls ? resolve(window.Hls) : reject(new Error('播放器组件不可用')); };
+      script.onerror = () => { clearTimeout(timer); script.remove(); reject(new Error('播放器组件加载失败')); };
+      script.src = src;
+      document.head.appendChild(script);
+    });
+  }
+
   function ensureHls() {
     if (window.Hls) return Promise.resolve(window.Hls);
     if (hlsLoader) return hlsLoader;
-    hlsLoader = new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      const timer = setTimeout(() => { script.remove(); reject(new Error('播放器组件加载超时')); }, 15000);
-      script.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js';
-      script.onload = () => { clearTimeout(timer); window.Hls ? resolve(window.Hls) : reject(new Error('播放器组件不可用')); };
-      script.onerror = () => { clearTimeout(timer); script.remove(); reject(new Error('播放器组件加载失败')); };
-      document.head.appendChild(script);
-    });
+    hlsLoader = loadScriptSrc(HLS_LOCAL_SRC, 10000)
+      .catch(() => loadScriptSrc(HLS_CDN_SRC, 15000));
     return hlsLoader;
   }
 
@@ -1281,7 +1292,13 @@
       const failed = channel.lines[index];
       noteLiveHealth(failed && failed.url, false);
     }
-    const next = index + 1;
+    // 优先切到后台探测已验证可用的线路；探测未出结果时顺序切换下一条。
+    const alive = liveState.probeResults || {};
+    let next = -1;
+    for (let i = index + 1; i < channel.lines.length; i += 1) {
+      if (alive[i]) { next = i; break; }
+    }
+    if (next < 0) next = index + 1;
     if (next < channel.lines.length) {
       liveStatus(`${message}，即将切换线路 ${next + 1}…`);
       liveState.retryTimer = setTimeout(() => {
@@ -1505,43 +1522,42 @@
     }
   }
 
-  // 并行探测候选线路（最多 5 条），按历史健康分排序，HTTPS 线路在分数相同时优先，
-  // 返回第一条探测可用的；全死返回 -1。全量探测是为了避免"全线路已死"的频道逐条等 watchdog 超时。
-  async function pickPlayableLine(channel, token) {
+  async function startLivePlayback(channel) {
+    if (!channel) return;
+    stopLivePlayback();
+    const token = liveState.token;
     const lines = channel.lines || [];
-    if (!lines.length) return -1;
+    if (!lines.length) {
+      // 频道没有线路配置：直接提示，不进播放器空转
+      const empty = document.getElementById('livePlayerEmpty');
+      if (empty) empty.classList.remove('hidden');
+      liveState.lineIndex = -1;
+      updateLiveActive();
+      liveStatus('该频道暂无可用线路。');
+      return;
+    }
+    // 候选排序与后台探测一致：历史健康分优先，HTTPS 线路在分数相同时优先，取前 5 条。
     const start = preferredLiveLine(channel);
     const order = lines
       .map((_, i) => i)
       .sort((a, b) => (liveLineScore(lines[b].url) - liveLineScore(lines[a].url))
         || (a === start ? -1 : b === start ? 1 : a - b))
       .slice(0, 5);
-    liveStatus('正在检测可用线路…');
-    // 线上出口拉国内线路常在 5~7s，5s 超时会把可播线路误判为不可播。
-    const results = await Promise.all(order.map((i) => probeLiveUrl(lines[i].url, 6500)));
-    if (token !== liveState.token) return -1;
-    const healthy = order.find((_, k) => results[k]);
-    return healthy === undefined ? -1 : healthy;
-  }
-
-  async function startLivePlayback(channel) {
-    if (!channel) return;
-    stopLivePlayback();
-    const token = liveState.token;
-    const index = await pickPlayableLine(channel, token);
-    if (token !== liveState.token) return;
-    if (index < 0) {
-      // 全线路实测不可用：直接提示，不再进入播放器空转等待
-      const empty = document.getElementById('livePlayerEmpty');
-      if (empty) empty.classList.remove('hidden');
-      liveState.lineIndex = -1;
-      updateLiveActive();
-      liveStatus('该频道全部线路暂不可用，请换一个频道或稍后重试。');
-      return;
-    }
-    liveState.lineIndex = index;
+    // 乐观起播：立即播放最优候选，探测退到后台只更新健康分与切换依据，
+    // 不再让首播等最多 6.5s 的探测结果（线上出口慢时这一步最劝退）。
+    liveState.probeResults = {};
+    order.forEach((i) => {
+      probeLiveUrl(lines[i].url, 6500)
+        .then((ok) => {
+          if (token !== liveState.token) return;
+          liveState.probeResults[i] = ok;
+          noteLiveHealth(lines[i].url, ok);
+        })
+        .catch(() => {});
+    });
+    liveState.lineIndex = order[0];
     updateLiveActive();
-    loadLiveLine(channel, index);
+    loadLiveLine(channel, order[0]);
   }
 
   // 频道列表健康度：分批探测每条频道首线路，失效的在列表项上标「疑似失效」。
@@ -1978,7 +1994,7 @@
     if (v === 'home') renderHome();
     else if (v === 'search') renderSearch();
     else if (v === 'channels') renderChannels();
-    else if (v === 'live') renderLive();
+    else if (v === 'live') { ensureHls().catch(() => {}); renderLive(); }
     else if (v === 'tvbox') renderTvbox();
     else if (v === 'docs') renderDocs();
   }
@@ -2043,6 +2059,9 @@
     refreshHealth();
     loadNavAd();
     renderHome();
+    // 空闲预热播放器：用户浏览首页这几秒就把 hls.js 下载好，进直播点台时零等待。
+    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 2000));
+    idle(() => ensureHls().catch(() => {}));
   }
 
   boot();
