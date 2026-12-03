@@ -233,7 +233,26 @@
   }
 
   // ---- grid ----
-  function card(item) {
+  // ---- 海报懒加载 ----
+  // 网格一屏就是 40+ 张卡，旧实现每张卡建好立即 new Image() 发请求，首屏带宽被海报挤爆
+  // （列表接口、首屏图、播放器预热全被拖慢）。这里离视口 300px 内才真正发请求，首屏前
+  // 8 张高优先级、其余低优先级；不支持 IntersectionObserver 时退回原生 loading="lazy"。
+  const posterLazy = ('IntersectionObserver' in window)
+    ? new IntersectionObserver((entries, obs) => {
+        for (const en of entries) {
+          if (!en.isIntersecting) continue;
+          obs.unobserve(en.target);
+          const img = en.target;
+          const src = img.dataset.src;
+          if (src) { delete img.dataset.src; img.src = src; }
+          // 「加载较慢」提示从真正发起请求这一刻开始算，避免离屏卡片被误标。
+          const poster = img.closest('.poster');
+          if (poster) setTimeout(() => { if (poster.classList.contains('loading')) poster.classList.add('slow'); }, 6000);
+        }
+      }, { rootMargin: '300px 0px' })
+    : null;
+
+  function card(item, index = 0) {
     const pic = item.vod_pic || '';
     const cardEl = el('div', { class: 'card', onclick: () => openDetail(item.vod_id) });
     const poster = el('div', { class: 'poster loading' });
@@ -243,15 +262,24 @@
       if (!poster.querySelector('.placeholder')) poster.appendChild(el('div', { class: 'placeholder' }, '暂无海报'));
     };
     if (pic) {
-      const img = new Image();
-      img.onload = () => {
-        poster.style.backgroundImage = `url("${pic.replace(/"/g, '%22')}")`;
-        poster.classList.remove('loading');
-      };
-      img.onerror = showPlaceholder;
-      img.src = pic;
-      // 海报长时间未返回时也要有可见反馈，避免出现空白卡片。
-      setTimeout(() => { if (poster.classList.contains('loading')) poster.classList.add('slow'); }, 6000);
+      const img = el('img', {
+        class: 'poster-img',
+        alt: item.vod_name || '',
+        loading: 'lazy',
+        decoding: 'async',
+        fetchpriority: index < 8 ? 'high' : 'low',
+        onload: () => { poster.classList.remove('loading'); img.classList.add('ready'); },
+        onerror: showPlaceholder,
+      });
+      if (posterLazy) {
+        img.dataset.src = pic;
+        posterLazy.observe(img);
+      } else {
+        img.src = pic;
+        // 海报长时间未返回时也要有可见反馈，避免出现空白卡片。
+        setTimeout(() => { if (poster.classList.contains('loading')) poster.classList.add('slow'); }, 6000);
+      }
+      poster.appendChild(img);
     } else {
       showPlaceholder();
     }
@@ -286,7 +314,7 @@
     if (!items.length) {
       return el('div', { class: 'empty' }, '当前页没有符合条件的影片，可翻页或切换筛选条件');
     }
-    items.forEach((it) => grid.appendChild(card(it)));
+    items.forEach((it, i) => grid.appendChild(card(it, i)));
     return grid;
   }
 
@@ -560,7 +588,7 @@
       const list = (Array.isArray(data.list) ? data.list : []).slice(0, 12);
       if (!list.length) { wrap.remove(); return; }
       clear(grid);
-      list.forEach((it) => grid.appendChild(card(it)));
+      list.forEach((it, i) => grid.appendChild(card(it, i)));
     } catch {
       wrap.remove();
     }
@@ -731,7 +759,7 @@
       if (!list.length) { wrap.appendChild(el('div', { class: 'empty' }, `未找到与「${state.q}」相关的结果`)); return; }
       wrap.appendChild(el('div', { class: 'section-title' }, [el('h3', {}, `搜索结果（${list.length}）`)]));
       const grid = el('div', { class: 'grid' });
-      list.forEach((it) => grid.appendChild(card(it)));
+      list.forEach((it, i) => grid.appendChild(card(it, i)));
       wrap.appendChild(grid);
     } catch (e) {
       clear(wrap);
@@ -831,7 +859,7 @@
         return;
       }
       const grid = el('div', { class: 'grid' });
-      list.forEach((it) => grid.appendChild(card(it)));
+      list.forEach((it, i) => grid.appendChild(card(it, i)));
       wrap.appendChild(grid);
       const page = Number(data.page) || 1;
       const pageCount = Number(data.pagecount) || 1;

@@ -54,3 +54,15 @@ test('线路健康分：成功加分、失败扣分并参与候选排序', () =>
 test('频道搜索输入防抖，避免逐字请求', () => {
   assert.match(app, /setTimeout\(runLiveSearch, 300\)/);
 });
+
+test('首页海报懒加载：离屏不请求、首屏优先、进场淡入', () => {
+  assert.match(app, /IntersectionObserver/);
+  assert.match(app, /rootMargin: '300px 0px'/);
+  assert.match(app, /loading: 'lazy'/);
+  assert.match(app, /decoding: 'async'/);
+  assert.match(app, /fetchpriority: index < 8 \? 'high' : 'low'/);
+  assert.match(app, /img\.dataset\.src = pic/);
+  assert.match(app, /posterLazy\.observe\(img\)/);
+  assert.match(styles, /\.poster-img/);
+  assert.match(styles, /\.poster-img\.ready \{ opacity: 1; \}/);
+});
