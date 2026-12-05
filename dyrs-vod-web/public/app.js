@@ -1358,6 +1358,7 @@ function accountCenterCards() {
     probeResults: {}, // lineIndex → 线路探测三态：'alive' / 'dead' / 'unknown'；供选线、切线与线路面板标注使用
     probeStart: 0, // 本轮线路探测开始时间：超过 12 秒没结果就不再显示「检测中」
     probeTimer: null,
+    reprobeTimer: null, // 待确认线路后台周期复探定时器；切频道/停止播放即清除
   };
   // 已出画的线路原地恢复的最大连续次数：推不动超过这个次数才换线。
   const LIVE_RECOVER_MAX = 3;
@@ -1382,6 +1383,8 @@ function accountCenterCards() {
     liveState.hlsRetry = 0;
     clearTimeout(liveState.probeTimer);
     liveState.probeTimer = null;
+    clearTimeout(liveState.reprobeTimer);
+    liveState.reprobeTimer = null;
     liveState.retryTimer = null;
     liveState.watchdog = null;
     if (liveState.hls) {
@@ -1761,6 +1764,43 @@ function accountCenterCards() {
     }
   }
 
+  // 待确认（unknown）线路后台周期复探：首轮探活常因出口超时 / 5xx 暂时不可达，
+  // 每隔一段时间重探一次——探到可用转「可用」、明确失败转「失效」，仍不可达保持待确认；
+  // 切频道或停止播放时由 stopLivePlayback 清除定时器。
+  const LIVE_REPROBE_MS = 25000;
+
+  async function reprobeUnknown(channel, token) {
+    const lines = (channel && channel.lines) || [];
+    const todo = lines.map((_, i) => i).filter((i) => liveState.probeResults[i] === 'unknown');
+    if (!todo.length) return;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < todo.length) {
+        if (token !== liveState.token) return;
+        const i = todo[cursor];
+        cursor += 1;
+        const st = await probeLiveUrl(lines[i].url, 6500).catch(() => 'unknown');
+        if (token !== liveState.token) return;
+        // 期间已被首播补齐 / 失败回写 / 切线改掉结论的，不覆盖
+        if (liveState.probeResults[i] !== 'unknown') continue;
+        liveState.probeResults[i] = st;
+        if (st === 'alive') noteLiveHealth(lines[i].url, true);
+        else if (st === 'dead') noteLiveHealth(lines[i].url, false);
+        applyLineHealthMarks();
+      }
+    };
+    await Promise.all([worker(), worker()]).catch(() => {});
+  }
+
+  function scheduleReprobe(channel, token) {
+    clearTimeout(liveState.reprobeTimer);
+    liveState.reprobeTimer = setTimeout(async () => {
+      if (token !== liveState.token) return;
+      await reprobeUnknown(channel, token);
+      if (token === liveState.token) scheduleReprobe(channel, token);
+    }, LIVE_REPROBE_MS);
+  }
+
   async function startLivePlayback(channel) {
     if (!channel) return;
     stopLivePlayback();
@@ -1853,6 +1893,7 @@ function accountCenterCards() {
     liveState.lineIndex = picked;
     updateLiveActive();
     loadLiveLine(channel, picked);
+    scheduleReprobe(channel, token);
   }
 
   // 频道列表健康度：分批探测每条频道首线路，失效的在列表项上标「疑似失效」。
