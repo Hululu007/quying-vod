@@ -1303,7 +1303,7 @@
   const liveState = {
     group: '', wd: '', pg: 1, size: 60, pagecount: 1, total: 0, totalAll: 0,
     groups: [], channels: [], current: null, lineIndex: 0,
-    hls: null, retryTimer: null, watchdog: null, videoCheck: null, stallTimer: null, hlsRetry: 0, failNoted: false, token: 0, request: 0,
+    hls: null, retryTimer: null, watchdog: null, videoCheck: null, stallTimer: null, hlsRetry: 0, failNoted: false, token: 0, request: 0, lineOrder: [],
     health: new Map(), // channel.id → 首线路是否可用（会话内缓存，避免翻页重复探测）
     probeResults: {}, // lineIndex → 后台探测是否可用（乐观起播时failLiveLine据此跳过已证实不可用的线路）
   };
@@ -1398,13 +1398,15 @@
       const failed = channel.lines[index];
       noteLiveHealth(failed && failed.url, false);
     }
-    // 优先切到后台探测已验证可用的线路；探测未出结果时顺序切换下一条。
+    // 优先切到后台探测已验证可用的线路；探测未出结果时按首播排序顺序切下一条。
     const alive = liveState.probeResults || {};
+    const order = liveState.lineOrder && liveState.lineOrder.length ? liveState.lineOrder : channel.lines.map((_, i) => i);
+    const pos = order.indexOf(index);
     let next = -1;
-    for (let i = index + 1; i < channel.lines.length; i += 1) {
-      if (alive[i]) { next = i; break; }
+    for (let k = pos + 1; k < order.length; k += 1) {
+      if (alive[order[k]]) { next = order[k]; break; }
     }
-    if (next < 0) next = index + 1;
+    if (next < 0) next = pos + 1 < order.length ? order[pos + 1] : -1;
     if (next < channel.lines.length) {
       liveStatus(`${message}，即将切换线路 ${next + 1}…`);
       liveState.retryTimer = setTimeout(() => {
@@ -1612,6 +1614,11 @@
     if (row.f > 0 && Date.now() - (row.t || 0) < 10 * 60 * 1000) score -= 3;
     return score;
   }
+  // 网页走 Workers 代理回源：裸 IPv4（国内运营商/海外 IP）经台北出口大多不通，
+  // 域名 CDN 线路可达率更高。同分时域名线路优先首播；裸 IP 仍保留在候选里供切线，不删除。
+  function lineWebTier(url) {
+    try { return /^\d{1,3}(\.\d{1,3}){3}$/.test(new URL(url).hostname) ? 0 : 1; } catch { return 0; }
+  }
 
   // 播放前探活：经同源代理拉清单头部，确认返回 #EXTM3U 才算可用。
   // 代理端点 http/https 上游都支持，顺带规避 CORS 与 HTTPS 混合内容拦截。
@@ -1650,11 +1657,12 @@
       liveStatus('该频道暂无可用线路。');
       return;
     }
-    // 候选排序与后台探测一致：历史健康分优先，HTTPS 线路在分数相同时优先，取前 5 条。
+    // 候选排序与后台探测一致：历史健康分优先；同分域名 CDN 线路优先于裸 IPv4；再回退首选位，取前 5 条。
     const start = preferredLiveLine(channel);
     const order = lines
       .map((_, i) => i)
       .sort((a, b) => (liveLineScore(lines[b].url) - liveLineScore(lines[a].url))
+        || (lineWebTier(lines[b].url) - lineWebTier(lines[a].url))
         || (a === start ? -1 : b === start ? 1 : a - b))
       .slice(0, 5);
     // 乐观起播：立即播放最优候选，探测退到后台只更新健康分与切换依据，
@@ -1671,6 +1679,7 @@
         })
         .catch(() => {});
     });
+    liveState.lineOrder = order;
     liveState.lineIndex = order[0];
     updateLiveActive();
     loadLiveLine(channel, order[0]);
