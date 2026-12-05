@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-05T13:14:50.041Z",
+  "generatedAt": "2026-12-05T14:02:51.915Z",
   "mode": "direct+proxy union",
   "files": [
     "mini-live.m3u",
@@ -233,7 +233,7 @@
       "name": "北京卫视",
       "alive": true,
       "lines": {
-        "http://107.150.60.122/live/bjwshd.m3u8": true,
+        "http://107.150.60.122/live/bjwshd.m3u8": false,
         "http://63.141.230.178:82/gslb/zbdq5.m3u8?id=bjwshd": true
       }
     },
@@ -920,7 +920,7 @@
       "name": "广东体育",
       "alive": true,
       "lines": {
-        "http://38.75.136.137:98/gslb/dsdqpub/gdty.m3u8?auth=testpub": false,
+        "http://38.75.136.137:98/gslb/dsdqpub/gdty.m3u8?auth=testpub": true,
         "https://epg.pw/stream/7b470f9fc5c305db0c8622117b7b25ca00eb35ba3e93e865cf0ff9df5c736681.m3u8": true,
         "http://r.jdshipin.com/LiYdg": true
       }
