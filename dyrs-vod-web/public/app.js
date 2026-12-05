@@ -233,6 +233,38 @@
   }
 
   // ---- grid ----
+  // ---- 海报占位兜底 ----
+  // 上游无 vod_pic（暴风精简行补全失败、手动影片未填）、图床 404、同源代理失败时，
+  // 统一降级为本地生成的 SVG 占位图：按分类着色 + 片名首字做主视觉，
+  // 比灰块「暂无海报」体面，且完全不依赖外网资源。
+  const POSTER_FALLBACK_COLOR = '#c9a35c'; // --accent 的实色值，SVG data URI 里不能用 CSS 变量
+  function categoryColor(item) {
+    // 从分类树推导：一级分类直接命中，二级子分类（含暴风 MacCMS type_id）归并到一级取色。
+    const raw = String((item && item.type_id) || '');
+    const hit = CATEGORIES[0].items.find((c) => c.t === raw)
+      || CATEGORIES[0].items.find((c) => (c.subs || []).some((s) => String(s.t) === raw));
+    const color = hit && hit.color;
+    if (!color || color.startsWith('var(')) return POSTER_FALLBACK_COLOR;
+    return color;
+  }
+  function xmlEscape(text) {
+    // 实体用拼接构造：直接写字面量实体可能在编辑链路里被转成原字符，导致 SVG 非法。
+    const XML_ENT = { '&': '&' + 'amp;', '<': '&' + 'lt;', '>': '&' + 'gt;', '"': '&' + 'quot;', "'": '&' + 'apos;' };
+    return String(text).replace(/[&<>"']/g, (ch) => XML_ENT[ch] || ch);
+  }
+  function placeholderPoster(item) {
+    const name = String((item && item.vod_name) || '').trim() || '未命名';
+    const initial = Array.from(name)[0] || '趣';
+    const color = categoryColor(item);
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='300' height='450'>`
+      + `<rect width='100%' height='100%' fill='#17141b'/>`
+      + `<rect x='0' y='0' width='100%' height='100%' fill='${color}' opacity='0.12'/>`
+      + `<text x='50%' y='42%' text-anchor='middle' dominant-baseline='middle' font-size='130' font-family='sans-serif' fill='${color}'>${xmlEscape(initial)}</text>`
+      + `<text x='50%' y='88%' text-anchor='middle' font-size='22' font-family='sans-serif' fill='#a79a87'>暂无海报</text>`
+      + `</svg>`;
+    return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  }
+
   // ---- 海报懒加载 ----
   // 网格一屏就是 40+ 张卡，旧实现每张卡建好立即 new Image() 发请求，首屏带宽被海报挤爆
   // （列表接口、首屏图、播放器预热全被拖慢）。这里离视口 300px 内才真正发请求，首屏前
@@ -256,12 +288,8 @@
     const pic = item.vod_pic || '';
     const cardEl = el('div', { class: 'card', onclick: () => openDetail(item.vod_id) });
     const poster = el('div', { class: 'poster loading' });
-    const showPlaceholder = () => {
-      poster.classList.remove('loading');
-      poster.style.backgroundImage = '';
-      if (!poster.querySelector('.placeholder')) poster.appendChild(el('div', { class: 'placeholder' }, '暂无海报'));
-    };
     if (pic) {
+      let fellBack = false;
       const img = el('img', {
         class: 'poster-img',
         alt: item.vod_name || '',
@@ -269,7 +297,14 @@
         decoding: 'async',
         fetchpriority: index < 8 ? 'high' : 'low',
         onload: () => { poster.classList.remove('loading'); img.classList.add('ready'); },
-        onerror: showPlaceholder,
+        onerror: () => {
+          // 图床 404 / 代理失败：降级为本地 SVG 占位，同一张卡只降级一次防重入。
+          if (fellBack) return;
+          fellBack = true;
+          poster.classList.remove('loading', 'slow');
+          img.src = placeholderPoster(item);
+          img.classList.add('ready');
+        },
       });
       if (posterLazy) {
         img.dataset.src = pic;
@@ -281,7 +316,9 @@
       }
       poster.appendChild(img);
     } else {
-      showPlaceholder();
+      // 上游行本来就没有海报地址：直接上本地占位图，仍保留 badge/标题层级。
+      poster.classList.remove('loading');
+      poster.appendChild(el('img', { class: 'poster-img ready', src: placeholderPoster(item), alt: item.vod_name || '' }));
     }
     if (item.vod_remarks) poster.appendChild(el('span', { class: 'badge' }, String(item.vod_remarks)));
     const meta = el('div', { class: 'meta' }, [
@@ -961,7 +998,7 @@
     const close = el('button', { class: 'modal-close', onclick: closeModal, 'aria-label': '关闭' }, '×');
     const head = el('div', { class: 'detail-head' });
     const poster = el('div', { class: 'detail-poster' });
-    if (d.vod_pic) poster.style.backgroundImage = `url("${d.vod_pic}")`;
+    poster.style.backgroundImage = `url("${d.vod_pic || placeholderPoster(d)}")`;
     const info = el('div', { class: 'detail-info' }, [
       el('h2', {}, d.vod_name || '未命名'),
       el('div', { class: 'detail-meta' }, [
