@@ -1450,8 +1450,10 @@
     const empty = document.getElementById('livePlayerEmpty');
     if (empty) empty.classList.add('hidden');
     const secure = location.protocol === 'https:';
-    const url = secure && line.url.startsWith('http:') ? liveProxy(line.url) : line.url;
-    const viaProxy = secure && line.url.startsWith('http:');
+    // HTTPS 页面下清单统一走同源代理：规避混合内容与开源站 CORS/防盗链，
+    // 与后台探活路径保持一致（代理端点 http/https 上游均支持）。
+    const url = secure ? liveProxy(line.url) : line.url;
+    const viaProxy = secure && /\.m3u8(?:[?#]|$)/i.test(line.url);
     liveStatus(`正在连接线路 ${index + 1} · ${line.source || '直播源'}${viaProxy ? '（HTTPS 代理）' : ''}…`);
     liveState.watchdog = setTimeout(() => failLiveLine(channel, index, token, '连接超时'), 15000);
     video.onplaying = () => {

@@ -104,6 +104,45 @@ test('代理跟随跨域 302 到 CDN 清单并改写分片地址', async (t) => 
   assert.match(r.body, /\/live-seg\?url=http%3A%2F%2Fcdn\.example%2Fseg\.ts/);
 });
 
+test('二级子清单经 /live-seg 返回时，相对分片解析为上游绝对地址并签名代理', async (t) => {
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/master.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/x-mpegURL' });
+      res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n/variant.m3u8\n');
+      return;
+    }
+    if (req.url === '/variant.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/x-mpegURL' });
+      res.end('#EXTM3U\n#EXTINF:4,\n../shared/seg.ts\n');
+      return;
+    }
+    res.writeHead(404); res.end('not found');
+  });
+  const upstreamPort = await listen(upstream);
+  t.after(() => close(upstream));
+
+  process.env.DISABLE_DB = '1';
+  process.env.VERCEL = '1';
+  process.env.ALLOW_LOCAL_PROXY = '1';
+  const { requestHandler } = await import('./server.mjs');
+  const app = http.createServer(requestHandler);
+  const appPort = await listen(app);
+  t.after(() => close(app));
+
+  const master = await get(appPort, `/live-proxy.m3u8?url=http://127.0.0.1:${upstreamPort}/master.m3u8`);
+  assert.equal(master.status, 200);
+  const variantPath = master.body.match(/\/live-seg\?url=[^\s]+/)[0];
+  assert.ok(variantPath, '主清单变体应改写为本站 /live-seg 链接');
+
+  const sub = await get(appPort, variantPath);
+  assert.equal(sub.status, 200);
+  assert.match(sub.headers['content-type'], /mpegurl/i);
+  // 相对分片已按上游子清单地址解析，并改写为本站签名代理链接
+  const segRe = new RegExp(`/live-seg\\?url=http%3A%2F%2F127\\.0\\.0\\.1%3A${upstreamPort}%2Fshared%2Fseg\\.ts`);
+  assert.match(sub.body, segRe);
+  assert.doesNotMatch(sub.body, /\.\.\/shared/);
+});
+
 test('清单前导注释空行不影响 m3u8 判定', async (t) => {
   const upstream = http.createServer((req, res) => {
     if (req.url === '/list.m3u8') {

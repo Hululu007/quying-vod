@@ -4274,13 +4274,23 @@ async function handleRequest(req, res) {
     if (!segPending) {
       segPending = (async () => {
         try {
-          const r = await httpGetText(raw, { headers: { 'User-Agent': UA, Accept: '*/*' }, timeout: 15000 });
+          const r = await httpGetText(raw, {
+            headers: { 'User-Agent': UA, Accept: '*/*', Referer: `${new URL(raw).origin}/` },
+            timeout: 15000,
+          });
           if (r.error || r.status < 200 || r.status >= 300) return null;
           const body = r.body || Buffer.alloc(0);
           if (!body.length) return null;
+          const text = body.toString('utf8');
+          // 二级子清单（master 变体）：分片常为相对路径，需按上游清单地址解析后改写为本站签名代理；
+          // 否则浏览器会按本站 /live-seg 路径解析相对分片，落到不存在的本站地址而 404。
+          if (looksLikeM3u8(text)) {
+            const rewritten = rewriteM3u8Segments(text, base, raw, (seg) => liveSegSig(secret, seg));
+            return { body: Buffer.from(rewritten, 'utf8'), contentType: 'application/x-mpegURL; charset=utf-8', playlist: true };
+          }
           const contentType = String((r.headers && r.headers['content-type']) || 'video/mp2t');
           liveSegCachePut(raw, body, Date.now() + LIVE_SEG_CACHE_TTL_MS, contentType);
-          return { body, contentType };
+          return { body, contentType, playlist: false };
         } catch {
           return null;
         }
@@ -4293,7 +4303,7 @@ async function handleRequest(req, res) {
     if (segResult && segResult.body && segResult.body.length) {
       writeBody(res, 200, {
         'Content-Type': segResult.contentType || 'video/mp2t',
-        'Cache-Control': 'public, max-age=60',
+        'Cache-Control': segResult.playlist ? 'public, max-age=2' : 'public, max-age=60',
         'Access-Control-Allow-Origin': '*',
         'X-Live-Cache': 'miss',
       }, segResult.body);
