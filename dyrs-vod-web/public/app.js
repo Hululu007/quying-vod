@@ -1665,24 +1665,46 @@
         || (lineWebTier(lines[b].url) - lineWebTier(lines[a].url))
         || (a === start ? -1 : b === start ? 1 : a - b))
       .slice(0, 5);
-    // 乐观起播：立即播放最优候选，探测退到后台只更新健康分与切换依据，
-    // 不再让首播等最多 6.5s 的探测结果（线上出口慢时这一步最劝退）。
     liveState.probeResults = {};
-    order.forEach((i) => {
+    liveState.lineOrder = order;
+    // 首播先探活再选线：并发探测候选线路，短窗口内拿到实测可用（alive）的就直接播它，
+    // 避免一进来先撞坏线黑屏等待；窗口内没探到可用线，再乐观起播排序首位兜底，
+    // 后台未返回的探测结果继续补齐，供失败切线与健康分使用。
+    const probes = order.map((i) =>
       probeLiveUrl(lines[i].url, 6500)
-        .then((st) => {
-          if (token !== liveState.token) return;
+        .then((st) => ({ i, st }))
+        .catch(() => ({ i, st: 'unknown' })),
+    );
+    let picked = order[0];
+    try {
+      const settled = await Promise.race([
+        Promise.all(probes),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]);
+      if (token !== liveState.token) return;
+      if (Array.isArray(settled)) {
+        settled.forEach(({ i, st }) => {
           liveState.probeResults[i] = st === 'alive';
           if (st === 'alive') noteLiveHealth(lines[i].url, true);
           else if (st === 'dead') noteLiveHealth(lines[i].url, false);
           // unknown：出口抖动，不写健康分，避免一次探不到就把活线扣分沉底
-        })
-        .catch(() => {});
-    });
-    liveState.lineOrder = order;
-    liveState.lineIndex = order[0];
+        });
+      }
+      const aliveIdx = order.find((i) => liveState.probeResults[i] === true);
+      if (aliveIdx >= 0) picked = aliveIdx;
+    } catch { /* 探活异常回退兜底线 */ }
+    // 补齐窗口内尚未返回的探测结果，用于后续切线跳过坏线。
+    probes.forEach((p) => p.then(({ i, st }) => {
+      if (token !== liveState.token) return;
+      if (liveState.probeResults[i] === undefined) {
+        liveState.probeResults[i] = st === 'alive';
+        if (st === 'alive') noteLiveHealth(lines[i].url, true);
+        else if (st === 'dead') noteLiveHealth(lines[i].url, false);
+      }
+    }));
+    liveState.lineIndex = picked;
     updateLiveActive();
-    loadLiveLine(channel, order[0]);
+    loadLiveLine(channel, picked);
   }
 
   // 频道列表健康度：分批探测每条频道首线路，失效的在列表项上标「疑似失效」。
