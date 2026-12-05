@@ -131,7 +131,7 @@
       const res = await fetch('/api/auth/me', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
       if (!res.ok) { auth = null; return null; }
       const data = await res.json();
-      auth = data && data.ok && data.account ? { ...data.account, token: data.token } : null;
+      auth = data && data.ok && data.account ? { ...data.account, cards: data.cards || [], token: data.token } : null;
       return auth;
     } catch {
       auth = null;
@@ -1151,7 +1151,7 @@
               body: { username: username.value.trim(), password: password.value },
             });
           }
-          auth = { ...data.account, token: data.token };
+          auth = { ...data.account, cards: data.cards || [], token: data.token };
           updateAuthButton();
           closeModal();
           if (state.view === 'tvbox') renderTvbox();
@@ -1173,17 +1173,66 @@
     build();
   }
 
-  function openAccountModal() {
+  // 账号中心「我的授权码」：默认只读置灰，点「修改」变为可编辑（保存/取消后回到置灰）。
+function accountCenterCards() {
+    const wrap = el('div', {});
+    const cards = auth.cards || [];
+    if (!cards.length) {
+      wrap.appendChild(el('p', { class: 'auth-hint' }, '暂无授权码 —— 在下方「添加授权码」输入激活码保存后自动续期，并出现在这里。'));
+    }
+    for (const card of cards) {
+      const readView = (value) => el('div', { class: 'card-item' }, [
+        el('span', { class: 'code readonly', title: '只读展示，点「修改」后可编辑' }, value),
+        el('button', {
+          class: 'btn small ghost',
+          type: 'button',
+          onclick: () => {
+            readOnly.replaceWith(editView);
+            input.focus();
+            input.select();
+          },
+        }, '修改'),
+      ]);
+      const input = el('input', { class: 'card-input', value: card.code, maxlength: '64' });
+      const editView = el('div', { class: 'card-item editing' }, [
+        input,
+        el('button', {
+          class: 'btn small',
+          type: 'button',
+          onclick: async () => {
+            const value = input.value.trim();
+            if (!value) { return; }
+            try {
+              const result = await api(`/api/auth/cards/${card.id}`, { method: 'PATCH', body: { code: value } });
+              if (Array.isArray(result.cards)) auth.cards = result.cards;
+              editView.replaceWith(readView(result.code));
+            } catch { /* 保存失败保持编辑态，用户可重试 */ }
+          },
+        }, '保存'),
+        el('button', { class: 'btn small ghost', type: 'button', onclick: () => editView.replaceWith(readOnly) }, '取消'),
+      ]);
+      const readOnly = readView(card.code);
+      wrap.appendChild(readOnly);
+    }
+    return wrap;
+  }
+
+  async function openAccountModal() {
     if (!auth) { openAuthModal('login'); return; }
     modal.classList.remove('hidden');
     clear(modalCard);
+    // 打开面板时拉一次最新数据，保证授权码与到期时间是最新的
+    try {
+      const me = await api('/api/auth/me');
+      auth = { ...me.account, cards: me.cards || [], token: auth.token || me.token };
+    } catch { /* 拉取失败用本地缓存渲染 */ }
     const statusText = auth.status === 'active' ? '正常' : '已停用';
     const expiryText = auth.permanent
       ? '永久有效'
       : auth.expiresAt
-        ? `${new Date(auth.expiresAt).toLocaleString()}（剩 ${auth.daysLeft} 天）`
-        : '未激活';
-    const renew = el('input', { placeholder: '输入新激活码续期', maxlength: '64' });
+        ? `到期时间：${new Date(auth.expiresAt).toLocaleString()}（剩 ${auth.daysLeft} 天）`
+        : '未激活（添加授权码后自动激活）';
+    const renew = el('input', { placeholder: '输入新授权码/激活码，保存后自动续期', maxlength: '64' });
     const err = el('p', { class: 'auth-error' });
     const cfgUrl = `${location.origin}/api/vod/tvbox?token=${encodeURIComponent(auth.token)}`;
     modalCard.appendChild(el('button', { class: 'modal-close', type: 'button', 'aria-label': '关闭', onclick: closeModal }, '×'));
@@ -1191,6 +1240,7 @@
       el('h3', { class: 'auth-title' }, `账号：${auth.username}`),
       el('p', { class: 'auth-hint' }, `状态：${statusText} · 有效期：${expiryText}`),
       authField('TVBox 配置地址', el('code', { class: 'auth-token' }, authPlaceholderText(cfgUrl))),
+      authField('我的授权码', accountCenterCards()),
       el('div', { class: 'actions' }, [
         el('button', {
           class: 'btn small',
@@ -1211,14 +1261,14 @@
             err.textContent = '';
             try {
               const data = await api('/api/auth/renew', { method: 'POST', body: { code: renew.value.trim() } });
-              auth = { ...data.account, token: auth.token };
+              auth = { ...data.account, cards: data.cards || [], token: auth.token };
               openAccountModal();
               if (state.view === 'tvbox') renderTvbox();
             } catch (error) {
               err.textContent = error.message;
             }
           },
-        }, '续期'),
+        }, '保存并续期'),
         el('button', {
           class: 'btn small ghost',
           type: 'button',
@@ -1262,7 +1312,7 @@
       submit.disabled = true;
       try {
         const data = await api('/api/auth/verify-email', { method: 'POST', body: { email: target, code: code.value.trim() } });
-        auth = { ...data.account, token: data.token };
+        auth = { ...data.account, cards: data.cards || [], token: data.token };
         updateAuthButton();
         closeModal();
         flash('邮箱验证成功，已登录');

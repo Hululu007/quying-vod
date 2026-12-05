@@ -1328,6 +1328,15 @@ export class PgAdminStore {
     };
   }
 
+  // 前台账号中心用：列出某账号绑定的授权码。
+  async accountCards(accountId) {
+    const rows = await this._q(
+      'SELECT id, code, days, status, note, created_at, account_id FROM card_keys WHERE account_id = $1 ORDER BY id DESC',
+      [Math.trunc(Number(accountId))],
+    );
+    return rows.map(cardView);
+  }
+
   // 给账号添加授权码（留空自动生成），账号按天数自动续期。
   async addAccountCard(accountId, { code, days } = {}) {
     const id = Math.trunc(Number(accountId));

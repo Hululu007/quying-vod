@@ -799,6 +799,13 @@ export class AdminStore {
     };
   }
 
+  // 前台账号中心用：列出某账号绑定的授权码。
+  accountCards(accountId) {
+    return this.db.prepare(
+      'SELECT id, code, days, status, note, created_at, account_id FROM card_keys WHERE account_id = ? ORDER BY id DESC',
+    ).all(Math.trunc(Number(accountId))).map(cardView);
+  }
+
   // 给账号添加授权码（留空自动生成），账号按天数自动续期。
   addAccountCard(accountId, { code, days } = {}) {
     const id = Math.trunc(Number(accountId));

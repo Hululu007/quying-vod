@@ -2967,7 +2967,24 @@ async function handleAccountAuth(req, res, p, url) {
       const token = extractAuthToken(req, url);
       const account = token ? await STORES.adminStore.accountFromToken(token) : null;
       if (!account) { sendJson(res, 401, { ok: false, error: '未登录' }); return true; }
-      sendJson(res, 200, { ok: true, account, token });
+      const cards = await STORES.adminStore.accountCards(account.id);
+      sendJson(res, 200, { ok: true, account, cards, token });
+      return true;
+    }
+    // 前台账号中心：修改自己账号下某张授权码的值（越权由 account_id 归属校验拦截）。
+    const authCardMatch = p.match(/^\/api\/auth\/cards\/(\d+)$/);
+    if (authCardMatch && method === 'PATCH') {
+      const token = extractAuthToken(req, url);
+      const account = token ? await STORES.adminStore.accountFromToken(token) : null;
+      if (!account) { sendJson(res, 401, { ok: false, error: '未登录' }); return true; }
+      const body = (await readJsonBody(req)) || {};
+      try {
+        const result = await STORES.adminStore.updateAccountCard(account.id, authCardMatch[1], body);
+        const cards = await STORES.adminStore.accountCards(account.id);
+        sendJson(res, 200, { ok: true, ...result, cards, message: `授权码已更新为 ${result.code}` });
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: String((error && error.message) || error) });
+      }
       return true;
     }
     if (p === '/api/auth/logout' && method === 'POST') {
