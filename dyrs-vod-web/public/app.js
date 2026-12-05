@@ -1305,7 +1305,7 @@
     groups: [], channels: [], current: null, lineIndex: 0,
     hls: null, retryTimer: null, watchdog: null, videoCheck: null, stallTimer: null, hlsRetry: 0, failNoted: false, token: 0, request: 0, lineOrder: [],
     health: new Map(), // channel.id → 首线路是否可用（会话内缓存，避免翻页重复探测）
-    probeResults: {}, // lineIndex → 后台探测是否可用（乐观起播时failLiveLine据此跳过已证实不可用的线路）
+    probeResults: {}, // lineIndex → 线路探测三态：'alive' / 'dead' / 'unknown'；供选线、切线与线路面板标注使用
   };
   // 冷启动占位：服务端首次采集还没完成时会回 collecting，前端自动轮询，直到拿到真实数据。
   let liveWarmTimer = null;
@@ -1398,13 +1398,15 @@
       const failed = channel.lines[index];
       noteLiveHealth(failed && failed.url, false);
     }
+    liveState.probeResults[index] = 'dead';
+    applyLineHealthMarks();
     // 优先切到后台探测已验证可用的线路；探测未出结果时按首播排序顺序切下一条。
     const alive = liveState.probeResults || {};
     const order = liveState.lineOrder && liveState.lineOrder.length ? liveState.lineOrder : channel.lines.map((_, i) => i);
     const pos = order.indexOf(index);
     let next = -1;
     for (let k = pos + 1; k < order.length; k += 1) {
-      if (alive[order[k]]) { next = order[k]; break; }
+      if (alive[order[k]] === 'alive') { next = order[k]; break; }
     }
     if (next < 0) next = pos + 1 < order.length ? order[pos + 1] : -1;
     if (next < channel.lines.length) {
@@ -1463,6 +1465,8 @@
       clearTimeout(liveState.watchdog);
       clearTimeout(liveState.stallTimer);
       noteLiveHealth(line.url, true);
+      liveState.probeResults[index] = 'alive';
+      applyLineHealthMarks();
       liveStatus(`正在播放 · 线路 ${index + 1} · ${line.source || '直播源'}${video.muted ? '（默认静音，可手动取消）' : ''}`);
       watchLiveFrames(video, channel, index, token);
     };
@@ -1684,22 +1688,24 @@
       if (token !== liveState.token) return;
       if (Array.isArray(settled)) {
         settled.forEach(({ i, st }) => {
-          liveState.probeResults[i] = st === 'alive';
+          liveState.probeResults[i] = st;
           if (st === 'alive') noteLiveHealth(lines[i].url, true);
           else if (st === 'dead') noteLiveHealth(lines[i].url, false);
           // unknown：出口抖动，不写健康分，避免一次探不到就把活线扣分沉底
         });
+        applyLineHealthMarks();
       }
-      const aliveIdx = order.find((i) => liveState.probeResults[i] === true);
+      const aliveIdx = order.find((i) => liveState.probeResults[i] === 'alive');
       if (aliveIdx >= 0) picked = aliveIdx;
     } catch { /* 探活异常回退兜底线 */ }
     // 补齐窗口内尚未返回的探测结果，用于后续切线跳过坏线。
     probes.forEach((p) => p.then(({ i, st }) => {
       if (token !== liveState.token) return;
       if (liveState.probeResults[i] === undefined) {
-        liveState.probeResults[i] = st === 'alive';
+        liveState.probeResults[i] = st;
         if (st === 'alive') noteLiveHealth(lines[i].url, true);
         else if (st === 'dead') noteLiveHealth(lines[i].url, false);
+        applyLineHealthMarks();
       }
     }));
     liveState.lineIndex = picked;
@@ -1763,6 +1769,35 @@
     }
   }
 
+  // 把当前频道各线路的探测结果落到线路按钮：可用 / 失效 / 检测中，一眼看出哪条线有问题。
+  function applyLineHealthMarks() {
+    const host = document.getElementById('liveLines');
+    if (!host) return;
+    const results = liveState.probeResults || {};
+    host.querySelectorAll('.live-line').forEach((node) => {
+      const i = Number(node.dataset.line);
+      const st = results[i];
+      node.classList.remove('ok', 'bad', 'unknown', 'checking');
+      let tag = node.querySelector('.live-line-tag');
+      if (st === 'alive') {
+        node.classList.add('ok');
+        if (!tag) { tag = el('span', { class: 'live-line-tag' }, '可用'); node.appendChild(tag); }
+        else tag.textContent = '可用';
+        node.title = '探测通过，线路可用';
+      } else if (st === 'dead') {
+        node.classList.add('bad');
+        if (!tag) { tag = el('span', { class: 'live-line-tag' }, '失效'); node.appendChild(tag); }
+        else tag.textContent = '失效';
+        node.title = '源站拒绝或返回非直播流，线路失效';
+      } else {
+        node.classList.add(st === 'unknown' ? 'unknown' : 'checking');
+        if (!tag) { tag = el('span', { class: 'live-line-tag' }, '检测中'); node.appendChild(tag); }
+        else tag.textContent = '检测中';
+        node.title = st === 'unknown' ? '代理出口暂时不可达，状态待确认' : '正在探测线路…';
+      }
+    });
+  }
+
   function selectLiveChannel(channel) {
     if (!channel) return;
     liveState.current = channel;
@@ -1776,10 +1811,11 @@
       channel.lines.forEach((line, index) => {
         const secure = /^https:/i.test(line.url);
         lines.appendChild(el('button', {
-          class: `live-line${secure ? ' secure' : ''}`, 'data-line': index, title: line.url,
+          class: `live-line checking${secure ? ' secure' : ''}`, 'data-line': index, title: line.url,
           onclick: () => loadLiveLine(channel, index),
         }, `线路 ${index + 1}${secure ? ' 🔒' : ''} · ${line.source || '直播源'}`));
       });
+      applyLineHealthMarks();
     }
     startLivePlayback(channel);
     if (window.innerWidth < 900) {

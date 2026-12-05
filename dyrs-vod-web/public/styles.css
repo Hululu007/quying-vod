@@ -581,6 +581,13 @@ table.docs tr.docs-group td { background: var(--bg-soft); color: var(--text-dim)
 .live-line { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-soft); color: var(--text-dim); font-size: 11px; cursor: pointer; }
 .live-line:hover { color: var(--text); border-color: var(--accent); }
 .live-line.active { color: #17130d; border-color: transparent; background: var(--accent-grad); }
+.live-line .live-line-tag { margin-left: 6px; padding: 1px 5px; border-radius: 5px; font-size: 9px; white-space: nowrap; }
+.live-line.ok { border-color: rgba(77, 255, 150, .4); }
+.live-line.ok .live-line-tag { background: rgba(77, 255, 150, .14); color: #6fe8a3; }
+.live-line.bad { border-color: rgba(255, 77, 94, .4); opacity: .72; }
+.live-line.bad .live-line-tag { background: rgba(255, 77, 94, .14); color: #ff9aa3; }
+.live-line.unknown .live-line-tag,
+.live-line.checking .live-line-tag { background: rgba(255, 255, 255, .08); color: var(--text-dim); }
 .live-list-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-bottom: 1px solid var(--border); }
 .live-list-head h3 { margin: 0; font-size: 16px; }
 .live-list-head span { color: var(--text-dim); font-size: 11px; }
