@@ -1744,7 +1744,13 @@
     if (request === liveState.request) applyLiveHealthMarks();
   }
 
-  // 把健康度结果落到列表 DOM：失效加 .dead 和「疑似失效」角标，恢复的移除角标。
+  // 健康度排序权重：已探活可用排最前，未知居中，明确失效沉底；同权重保持原始顺序（稳定排序）。
+  function healthRank(id) {
+    const h = liveState.health.get(id);
+    return h === true ? 0 : h === false ? 2 : 1;
+  }
+
+  // 把健康度结果落到列表 DOM：失效加 .dead 和「疑似失效」角标，恢复的移除角标；并按健康度重排。
   function applyLiveHealthMarks() {
     let deadCount = 0;
     document.querySelectorAll('.live-channel[data-id]').forEach((node) => {
@@ -1766,6 +1772,13 @@
     const count = document.getElementById('liveCount');
     if (count && liveState.total) {
       count.textContent = `${liveState.total} 个频道` + (deadCount ? ` · 本页 ${deadCount} 个疑似失效` : '');
+    }
+    // 探活结果变化后：可用频道浮到前面、失效沉底；同权重保持原顺序，不跳动。
+    const listHost = document.getElementById('liveChannelList');
+    if (listHost) {
+      [...listHost.querySelectorAll('.live-channel[data-id]')]
+        .sort((a, b) => healthRank(a.dataset.id) - healthRank(b.dataset.id))
+        .forEach((n) => listHost.appendChild(n));
     }
   }
 
@@ -1897,7 +1910,9 @@
       if (!liveState.channels.length) {
         host.appendChild(el('div', { class: 'empty' }, '没有符合条件的频道'));
       } else {
-        liveState.channels.forEach((channel) => {
+        // 先按已有探活缓存排序：可用在前、未知居中、失效沉底；探活回来后 applyLiveHealthMarks 再重排。
+        const ordered = [...liveState.channels].sort((a, b) => healthRank(a.id) - healthRank(b.id));
+        ordered.forEach((channel) => {
           const logo = el('span', { class: 'live-channel-logo' }, channel.name.slice(0, 1));
           if (channel.logo) {
             const img = el('img', { src: channel.logo, alt: '', loading: 'lazy', onerror: () => img.remove() });
