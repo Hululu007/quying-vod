@@ -1356,7 +1356,11 @@ function accountCenterCards() {
     hls: null, retryTimer: null, watchdog: null, videoCheck: null, stallTimer: null, hlsRetry: 0, failNoted: false, token: 0, request: 0, lineOrder: [],
     health: new Map(), // channel.id → 首线路是否可用（会话内缓存，避免翻页重复探测）
     probeResults: {}, // lineIndex → 线路探测三态：'alive' / 'dead' / 'unknown'；供选线、切线与线路面板标注使用
+    probeStart: 0, // 本轮线路探测开始时间：超过 12 秒没结果就不再显示「检测中」
+    probeTimer: null,
   };
+  // 已出画的线路原地恢复的最大连续次数：推不动超过这个次数才换线。
+  const LIVE_RECOVER_MAX = 3;
   // 冷启动占位：服务端首次采集还没完成时会回 collecting，前端自动轮询，直到拿到真实数据。
   let liveWarmTimer = null;
   let liveWarmTries = 0;
@@ -1376,6 +1380,8 @@ function accountCenterCards() {
     liveState.videoCheck = null;
     liveState.stallTimer = null;
     liveState.hlsRetry = 0;
+    clearTimeout(liveState.probeTimer);
+    liveState.probeTimer = null;
     liveState.retryTimer = null;
     liveState.watchdog = null;
     if (liveState.hls) {
@@ -1505,6 +1511,35 @@ function accountCenterCards() {
     const line = channel.lines[index];
     const video = document.getElementById('liveVideo');
     if (!video) return;
+    let hasPlayed = false; // 本条线路是否已经真正出画（起播阶段与播放中要区别对待）
+    let recoverTries = 0; // 已出画后原地恢复的连续失败次数
+    // 已出画的线路遇到抖动只做原地恢复：跳到直播边缘 + startLoad，3 秒后看进度是否推进；
+    // 推进即继续播这条线，连续 LIVE_RECOVER_MAX 次推不动才换线，避免正常缓冲被误判成线路故障。
+    const recoverLiveLine = (reason) => {
+      if (token !== liveState.token || liveState.retryTimer) return;
+      if (!hasPlayed || recoverTries >= LIVE_RECOVER_MAX) {
+        failLiveLine(channel, index, token, reason);
+        return;
+      }
+      recoverTries += 1;
+      clearTimeout(liveState.watchdog);
+      clearTimeout(liveState.stallTimer);
+      const before = video.currentTime || 0;
+      try {
+        const seekable = video.seekable;
+        if (seekable && seekable.length) video.currentTime = Math.max(seekable.end(seekable.length - 1), 0);
+      } catch { /* Safari 在极端情况下会抛 InvalidStateError，忽略 */ }
+      try { if (liveState.hls) liveState.hls.startLoad(); } catch { /* 已销毁时忽略 */ }
+      liveStatus(`线路 ${index + 1} 短暂波动，正在原地恢复…（第 ${recoverTries}/${LIVE_RECOVER_MAX} 次）`);
+      setTimeout(() => {
+        if (token !== liveState.token || liveState.lineIndex !== index) return;
+        const advanced = video.currentTime > before + 0.05 || video.readyState >= 3;
+        if (!advanced) { recoverLiveLine(reason); return; }
+        recoverTries = 0;
+        liveStatus(`已恢复 · 线路 ${index + 1}`);
+        armLiveStall();
+      }, 3000);
+    };
     const empty = document.getElementById('livePlayerEmpty');
     if (empty) empty.classList.add('hidden');
     const secure = location.protocol === 'https:';
@@ -1516,6 +1551,9 @@ function accountCenterCards() {
     liveState.watchdog = setTimeout(() => failLiveLine(channel, index, token, '连接超时'), 20000);
     video.onplaying = () => {
       if (token !== liveState.token) return;
+      hasPlayed = true;
+      liveState.hlsRetry = 0;
+      recoverTries = 0;
       clearTimeout(liveState.watchdog);
       clearTimeout(liveState.stallTimer);
       noteLiveHealth(line.url, true);
@@ -1528,7 +1566,11 @@ function accountCenterCards() {
       if (token !== liveState.token) return;
       clearTimeout(liveState.watchdog);
     };
-    video.onerror = () => failLiveLine(channel, index, token, '播放失败');
+    video.onerror = () => {
+      // 已经出过画的线路先原地恢复，起播阶段才直接换线。
+      if (hasPlayed) { recoverLiveLine('播放中断'); return; }
+      failLiveLine(channel, index, token, '播放失败');
+    };
 
     // 卡顿自愈：直播流抖动时先跳到直播边缘并重新拉流，10 秒仍无进展才换线路，
     // 避免一有网络波动就整条线路重连（hls.js 官方推荐的 recover 思路）。
@@ -1548,7 +1590,8 @@ function accountCenterCards() {
         liveState.stallTimer = setTimeout(() => {
           if (token !== liveState.token || liveState.lineIndex !== index) return;
           if (video.paused || video.readyState >= 2) return;
-          failLiveLine(channel, index, token, '画面长时间卡住');
+          // 慢源回直播边缘后重新拉分片经常超过 10 秒，这里不再直接换线，改为原地恢复。
+          recoverLiveLine('画面长时间卡住');
         }, 10000);
       }, 10000);
     };
@@ -1610,15 +1653,32 @@ function accountCenterCards() {
       });
       hls.on(Hls.Events.ERROR, (event, data) => {
         if (!data || !data.fatal || token !== liveState.token) return;
-        // 官方错误恢复策略：网络错误先 startLoad 重连、媒体错误先 recoverMediaError，
-        // 各给 2 次机会；仍失败才判定该线路不可用并切换，避免一次抖动就丢弃可用线路。
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && liveState.hlsRetry < 2) {
+        // 已出画的线路：网络重连额度 4 次、解码恢复额度 3 次；
+        // 额度用完后不直接换线，先走原地恢复（跳直播边缘 + startLoad），推不动才切下一条。
+        const networkError = data.type === Hls.ErrorTypes.NETWORK_ERROR;
+        const mediaError = data.type === Hls.ErrorTypes.MEDIA_ERROR;
+        const playedBudget = networkError ? 4 : mediaError ? 3 : 0;
+        if (hasPlayed && playedBudget && liveState.hlsRetry < playedBudget) {
+          liveState.hlsRetry += 1;
+          liveStatus(networkError
+            ? `线路 ${index + 1} 网络波动，正在原地重连（第 ${liveState.hlsRetry} 次）…`
+            : `线路 ${index + 1} 解码波动，正在原地恢复（第 ${liveState.hlsRetry} 次）…`);
+          if (networkError) hls.startLoad();
+          else hls.recoverMediaError();
+          return;
+        }
+        if (hasPlayed) {
+          recoverLiveLine(data.details === 'bufferAppendError' ? '该线路画面编码不受支持' : '直播流连接中断');
+          return;
+        }
+        // 起播阶段（还没出过画）：网络/媒体各 2 次重连机会，仍失败才换线。
+        if (networkError && liveState.hlsRetry < 2) {
           liveState.hlsRetry += 1;
           liveStatus(`线路 ${index + 1} 网络抖动，正在重连（第 ${liveState.hlsRetry} 次）…`);
           hls.startLoad();
           return;
         }
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && liveState.hlsRetry < 2) {
+        if (mediaError && liveState.hlsRetry < 2) {
           liveState.hlsRetry += 1;
           liveStatus(`线路 ${index + 1} 解码异常，正在恢复…`);
           hls.recoverMediaError();
@@ -1725,6 +1785,12 @@ function accountCenterCards() {
       .slice(0, 5);
     liveState.probeResults = {};
     liveState.lineOrder = order;
+    liveState.probeStart = Date.now();
+    clearTimeout(liveState.probeTimer);
+    // 12 秒后还没探出结果的线路从「检测中」降级为「待确认」，避免一直转圈。
+    liveState.probeTimer = setTimeout(() => {
+      if (token === liveState.token) applyLineHealthMarks();
+    }, 12000);
     // 首播先探活再选线：并发探测候选线路，短窗口内拿到实测可用（alive）的就直接播它，
     // 避免一进来先撞坏线黑屏等待；窗口内没探到可用线，再乐观起播排序首位兜底，
     // 后台未返回的探测结果继续补齐，供失败切线与健康分使用。
@@ -1762,6 +1828,28 @@ function accountCenterCards() {
         applyLineHealthMarks();
       }
     }));
+    // 其余线路也要探：只探前 5 条时后面每条永远停在「检测中」。3 路并发，避免 es 出口被打满；
+    // 已在首播竞争里的线路跳过，结果同样回写三态与健康分。
+    const rest = lines.map((_, i) => i).filter((i) => !order.includes(i));
+    if (rest.length) {
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < rest.length) {
+          if (token !== liveState.token) return;
+          const i = rest[cursor];
+          cursor += 1;
+          const st = await probeLiveUrl(lines[i].url, 6500).catch(() => 'unknown');
+          if (token !== liveState.token) return;
+          if (liveState.probeResults[i] === undefined) {
+            liveState.probeResults[i] = st;
+            if (st === 'alive') noteLiveHealth(lines[i].url, true);
+            else if (st === 'dead') noteLiveHealth(lines[i].url, false);
+            applyLineHealthMarks();
+          }
+        }
+      };
+      Promise.all([worker(), worker(), worker()]).catch(() => {});
+    }
     liveState.lineIndex = picked;
     updateLiveActive();
     loadLiveLine(channel, picked);
@@ -1857,9 +1945,13 @@ function accountCenterCards() {
         else tag.textContent = '失效';
         node.title = '源站拒绝或返回非直播流，线路失效';
       } else {
-        node.classList.add(st === 'unknown' ? 'unknown' : 'checking');
-        if (!tag) { tag = el('span', { class: 'live-line-tag' }, '检测中'); node.appendChild(tag); }
-        else tag.textContent = '检测中';
+        // 探测窗口内没返回结果的：unknown 是出口不可达，undefined 可能是这条线还没排到探测；
+        // 超过 12 秒仍无结果的按「待确认」展示，避免一直转圈。
+        const stale = !liveState.probeStart || Date.now() - liveState.probeStart > 12000;
+        node.classList.add(st === 'unknown' || (st === undefined && stale) ? 'unknown' : 'checking');
+        const label = st === 'unknown' || (st === undefined && stale) ? '待确认' : '检测中';
+        if (!tag) { tag = el('span', { class: 'live-line-tag' }, label); node.appendChild(tag); }
+        else tag.textContent = label;
         node.title = st === 'unknown' ? '代理出口暂时不可达，状态待确认' : '正在探测线路…';
       }
     });
