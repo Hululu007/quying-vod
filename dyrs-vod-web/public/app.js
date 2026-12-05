@@ -1398,7 +1398,11 @@
       const failed = channel.lines[index];
       noteLiveHealth(failed && failed.url, false);
     }
-    liveState.probeResults[index] = 'dead';
+    // 失败回写区分原因：编码/音频轨等确定性不可播才标「失效」；
+    // 超时、断连、慢源等网络抖动不覆盖探活结论，降为「待确认」，避免把慢活线误判死。
+    const fatalCodec = /编码|音频轨|H\.265|只有声音|不支持/.test(message || '');
+    if (fatalCodec) liveState.probeResults[index] = 'dead';
+    else if (liveState.probeResults[index] !== 'alive') liveState.probeResults[index] = 'unknown';
     applyLineHealthMarks();
     // 优先切到后台探测已验证可用的线路；探测未出结果时按首播排序顺序切下一条。
     const alive = liveState.probeResults || {};
@@ -1459,7 +1463,7 @@
     const url = secure ? liveProxy(line.url) : line.url;
     const viaProxy = secure && /\.m3u8(?:[?#]|$)/i.test(line.url);
     liveStatus(`正在连接线路 ${index + 1} · ${line.source || '直播源'}${viaProxy ? '（HTTPS 代理）' : ''}…`);
-    liveState.watchdog = setTimeout(() => failLiveLine(channel, index, token, '连接超时'), 15000);
+    liveState.watchdog = setTimeout(() => failLiveLine(channel, index, token, '连接超时'), 20000);
     video.onplaying = () => {
       if (token !== liveState.token) return;
       clearTimeout(liveState.watchdog);
