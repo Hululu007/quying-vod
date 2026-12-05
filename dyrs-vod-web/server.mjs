@@ -3719,10 +3719,16 @@ async function handleRequest(req, res) {
   }
 
   if (p === '/api/health') {
+    // Workers 下 storeBackend 恒为 'none'（那是 Node 进程级状态），这里必须反映
+    // 当前请求绑定（requestStores）的真实 store 状态，否则排查时会被假信号误导。
+    const scoped = requestStores.getStore();
+    const storeLabel = isWorkers
+      ? (scoped?.catalogStore || scoped?.adminStore ? 'workers' : 'workers-no-store')
+      : storeBackend;
     sendJsonCacheable(res, 200, {
       ok: true,
       ts: Date.now(),
-      store: storeBackend,
+      store: storeLabel,
       storeError: storeInitError.slice(0, 160),
       dbProbe: await (async () => {
         if (!STORES.catalogStore) return 'none';
@@ -4655,11 +4661,15 @@ async function handleRequest(req, res) {
 export async function requestHandler(req, res) {
   if (!isWorkers) return handleRequest(req, res);
   let stores = null;
-  try {
-    const { initStores } = await import('./db-layer.mjs');
-    stores = await initStores({ initialPassword: ENV.ADMIN_PASSWORD, moduleDir: __dirname, env: ENV });
-  } catch (error) {
-    console.warn(`[quying] data store disabled: ${String(error.message || error)}`);
+  // 每个请求新建连接；Neon auto-suspend 冷启动或瞬态网络抖动时首连可能失败，
+  // 重试一次可显著降低「后台未启用：数据库不可用」的偶发概率。
+  for (let attempt = 0; attempt < 2 && !stores; attempt += 1) {
+    try {
+      const { initStores } = await import('./db-layer.mjs');
+      stores = await initStores({ initialPassword: ENV.ADMIN_PASSWORD, moduleDir: __dirname, env: ENV });
+    } catch (error) {
+      console.warn(`[quying] data store init attempt ${attempt + 1} failed: ${String((error && error.message) || error)}`);
+    }
   }
   try {
     return await requestStores.run(
