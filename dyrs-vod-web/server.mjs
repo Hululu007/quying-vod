@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_LIVE_SOURCES, LIVE_EPG_URL, LIVE_GROUP_NAMES, LiveCollector, buildLiveM3U, buildLiveMiniM3U, parseM3U, queryLiveChannels, readLocalLiveSources } from './live.mjs';
+import { DEFAULT_LIVE_SOURCES, LIVE_EPG_URL, LIVE_GROUP_NAMES, LiveCollector, applyLiveHealth, buildLiveM3U, buildLiveMiniM3U, parseM3U, queryLiveChannels, readLocalLiveSources, sortLiveM3UText } from './live.mjs';
 import { isWorkers, ENV, httpGetText as runtimeGetText, readAssetText } from './runtime.mjs';
 
 // Workers 打包后 import.meta.url 可能为空，这里给出可用的兜底目录。
@@ -854,6 +854,33 @@ async function readStaticMiniPlaylist() {
   }
 }
 
+// 直播线路实测健康数据：tools/probe-live-health.mjs 定时探测后写入 assets/live-health.json。
+// 只用于排序（正常台在前、异常台在后）与线路优选，不影响可用性；文件缺失则全部按「未知」处理。
+const LIVE_HEALTH_TTL_MS = 10 * 60000;
+let liveHealthCache = { at: 0, value: null, loading: null };
+async function loadLiveHealth() {
+  if (liveHealthCache.value && Date.now() - liveHealthCache.at < LIVE_HEALTH_TTL_MS) return liveHealthCache.value;
+  if (liveHealthCache.loading) return liveHealthCache.loading;
+  liveHealthCache.loading = (async () => {
+    try {
+      let text = '';
+      if (isWorkers) {
+        text = await readAssetText('/assets/live-health.json');
+      } else {
+        const fs = await import('node:fs');
+        text = await fs.promises.readFile(path.join(__dirname, 'assets', 'live-health.json'), 'utf8');
+      }
+      const data = text ? JSON.parse(text) : null;
+      liveHealthCache = { at: Date.now(), value: data, loading: null };
+      return data;
+    } catch {
+      liveHealthCache = { at: Date.now(), value: null, loading: null };
+      return null;
+    }
+  })();
+  return liveHealthCache.loading;
+}
+
 const liveCollector = new LiveCollector({
   sources: LIVE_SOURCES,
   ttl: LIVE_CACHE_TTL_MS,
@@ -900,22 +927,34 @@ const liveCollector = new LiveCollector({
 // 冷启动读快照：已有快照时照常返回（过期则由 LiveCollector 自行刷新）；
 // 完全没有快照时，最多等 LIVE_COLD_WAIT_MS，等不到就返回 null，让调用方回 collecting 占位。
 async function liveSnapshotOrNull() {
-  if (liveCollector.snapshot) return liveCollector.getSnapshot();
-  const pending = liveCollector.getSnapshot();
-  pending.catch(() => {}); // 超时先行返回时，后台失败不能变成 unhandledRejection
-  if (LIVE_COLD_WAIT_MS <= 0) return null;
-  let timer = null;
-  try {
-    return await Promise.race([
-      pending,
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve(null), LIVE_COLD_WAIT_MS);
-        if (timer.unref) timer.unref();
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
+  let snapshot;
+  if (liveCollector.snapshot) {
+    snapshot = await liveCollector.getSnapshot();
+  } else {
+    const pending = liveCollector.getSnapshot();
+    pending.catch(() => {}); // 超时先行返回时，后台失败不能变成 unhandledRejection
+    if (LIVE_COLD_WAIT_MS <= 0) return null;
+    let timer = null;
+    try {
+      snapshot = await Promise.race([
+        pending,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(null), LIVE_COLD_WAIT_MS);
+          if (timer.unref) timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
+  if (!snapshot || !Array.isArray(snapshot.channels)) return snapshot;
+  // 套用实测健康数据：异常台/失效线路排到最后，正常台与可播线路优先。
+  const health = await loadLiveHealth().catch(() => null);
+  const stamp = health ? String(health.generatedAt || health.updatedAt || '') : '';
+  if (!health || snapshot.healthStamp === stamp) return snapshot;
+  snapshot.channels = applyLiveHealth(snapshot.channels, health);
+  snapshot.healthStamp = stamp;
+  return snapshot;
 }
 
 async function upstreamJson(params, ttl) {
@@ -4031,7 +4070,11 @@ async function handleRequest(req, res) {
 
   // 精选清单优先走静态文件：不依赖采集快照，冷启动也能秒开。
   if (p === '/live-mini.m3u') {
-    const miniText = await readStaticMiniPlaylist();
+    const rawMiniText = await readStaticMiniPlaylist();
+    // 按实测健康数据重排：央视 → 卫视 → 地方 → 港澳台，正常台在前、异常台在后。
+    const miniText = rawMiniText
+      ? sortLiveM3UText(rawMiniText, await loadLiveHealth().catch(() => null))
+      : '';
     if (miniText && miniText.replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U')) {
       // 精选清单会随实测刷新，边缘只缓存 1 分钟，避免换源后仍下发旧的错台线路。
       const edgeAge = 60;

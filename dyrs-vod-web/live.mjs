@@ -6,6 +6,176 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url || 'file:///bundle/live.mjs'));
 
 export const LIVE_GROUP_NAMES = ['央视', '卫视', '地方', '体育', '影视', '少儿', '港澳台', '国际', '其他'];
+
+// ---- 频道排序：分组顺序 → 健康状态（正常 > 未知 > 异常）→ 国内用户收视习惯 ----
+// 卫视热度表：主流卫视在前，地方/少数民族语卫视在后；未列出的卫视按名称排在之后。
+export const LIVE_WEISHI_POPULARITY = [
+  '湖南卫视', '浙江卫视', '江苏卫视', '东方卫视', '北京卫视', '深圳卫视', '广东卫视', '安徽卫视',
+  '山东卫视', '天津卫视', '重庆卫视', '四川卫视', '湖北卫视', '河南卫视', '江西卫视', '河北卫视',
+  '东南卫视', '辽宁卫视', '黑龙江卫视', '吉林卫视', '陕西卫视', '山西卫视', '云南卫视', '贵州卫视',
+  '广西卫视', '甘肃卫视', '内蒙古卫视', '宁夏卫视', '青海卫视', '西藏卫视', '新疆卫视', '海南卫视',
+  '厦门卫视', '三沙卫视', '兵团卫视', '康巴卫视', '安多卫视', '延边卫视', '大湾区卫视', '人间卫视',
+  '山东教育卫视',
+];
+// 地方台省份热度表：经济发达/人口大省在前，偏远省份在后。
+export const LIVE_PROVINCE_POPULARITY = [
+  '北京', '上海', '广东', '江苏', '浙江', '湖南', '山东', '安徽', '天津', '重庆',
+  '福建', '河南', '湖北', '四川', '辽宁', '陕西', '江西', '广西', '云南', '黑龙江',
+  '河北', '山西', '吉林', '贵州', '海南', '甘肃', '内蒙古', '新疆', '宁夏', '青海', '西藏',
+];
+const LIVE_GROUP_ORDER = new Map(LIVE_GROUP_NAMES.map((name, index) => [name, index]));
+const WEISHI_POPULARITY_RANK = new Map(LIVE_WEISHI_POPULARITY.map((name, index) => [nameKey(name), index]));
+// 央视中文台名 → 频道号（nameKey 只识别 CCTV/CETV 字母数字写法）。
+const CCTV_CN_NUMBER = [
+  ['综合', 1], ['财经', 2], ['综艺', 3], ['中文国际', 4], ['体育赛事', 5], ['体育', 5],
+  ['电影', 6], ['军事', 7], ['农业农村', 17], ['农业', 7], ['电视剧', 8], ['纪录', 9],
+  ['科教', 10], ['戏曲', 11], ['社会与法', 12], ['新闻', 13], ['少儿', 14], ['音乐', 15], ['奥林匹克', 16],
+];
+
+function cctvRank(name) {
+  const key = nameKey(name);
+  const matched = key.match(/^(cctv|cetv)(\d{1,2})(\+)?$/);
+  if (matched) return [matched[1] === 'cctv' ? 0 : 1, Number(matched[2]) || 0, matched[3] ? 1 : 0];
+  const text = String(name || '');
+  for (const [word, number] of CCTV_CN_NUMBER) {
+    if (text.includes(word)) return [0, number, 0];
+  }
+  return [2, 99, 0];
+}
+
+// 组内热度排序键：数字越小越靠前。央视按频道号，卫视按热度表，地方按省份 + 台的重要程度。
+export function livePopularityRank(channel) {
+  const name = String((channel && channel.name) || '');
+  const group = String((channel && channel.group) || '');
+  if (group === '央视') return cctvRank(name);
+  if (group === '卫视') {
+    const index = WEISHI_POPULARITY_RANK.get(nameKey(name));
+    return [index == null ? 99 : index, 0, 0];
+  }
+  if (group === '地方') {
+    let province = 99;
+    for (let i = 0; i < LIVE_PROVINCE_POPULARITY.length; i += 1) {
+      if (name.includes(LIVE_PROVINCE_POPULARITY[i])) { province = i; break; }
+    }
+    const importance = name.includes('新闻综合') ? 0 : name.includes('综合') ? 1 : name.includes('都市') ? 2 : 3;
+    return [province, importance, 0];
+  }
+  return [0, 0, 0];
+}
+
+// 健康状态：0 正常（实测至少一条线路可播），1 未知（未探测），2 异常（实测全部线路不可播）。
+function liveHealthTier(channel) {
+  if (!channel) return 1;
+  if (channel.healthAlive === true) return 0;
+  if (channel.healthAlive === false) return 2;
+  return 1;
+}
+
+export function compareLiveChannels(a, b) {
+  const groupA = LIVE_GROUP_ORDER.get(a && a.group) ?? 99;
+  const groupB = LIVE_GROUP_ORDER.get(b && b.group) ?? 99;
+  if (groupA !== groupB) return groupA - groupB;
+  const tierDiff = liveHealthTier(a) - liveHealthTier(b);
+  if (tierDiff) return tierDiff;
+  const rankA = livePopularityRank(a);
+  const rankB = livePopularityRank(b);
+  for (let i = 0; i < Math.max(rankA.length, rankB.length); i += 1) {
+    const diff = (rankA[i] || 0) - (rankB[i] || 0);
+    if (diff) return diff;
+  }
+  return String((a && a.name) || '').localeCompare(String((b && b.name) || ''), 'zh-CN', { numeric: true, sensitivity: 'base' });
+}
+
+// 把 tools/probe-live-health.mjs 的实测结果套到频道快照上：
+// 同台线路按可播程度重排（可播 > 未知 > 不可播），整台异常则标记 healthAlive=false，
+// 最终按「分组 → 健康 → 热度」重排，保证正常台在前、异常台在最后。
+export function applyLiveHealth(channels, health) {
+  const list = Array.isArray(channels) ? channels : [];
+  const table = health && health.channels;
+  if (!table || !Object.keys(table).length) return list;
+  const result = list.map((channel) => {
+    const entry = table[nameKey(channel && channel.name)];
+    if (!entry) return channel;
+    const lineStatus = entry.lines || {};
+    const rankOfLine = (line) => {
+      const status = lineStatus[line && line.url];
+      if (status === true) return 0;
+      if (status === false) return 2;
+      return 1;
+    };
+    const lines = (channel.lines || []).slice().sort((a, b) => rankOfLine(a) - rankOfLine(b));
+    return {
+      ...channel,
+      lines,
+      healthAlive: typeof entry.alive === 'boolean' ? entry.alive : undefined,
+    };
+  });
+  return result.sort(compareLiveChannels);
+}
+
+// 静态精选清单（mini-live.m3u）重排：保留原始 EXTINF 属性（tvg-id/tvg-logo），
+// 只调整条目顺序 —— 分组 → 健康 → 国内热度，异常台与失效线路自动落到最后。
+export function sortLiveM3UText(text, health) {
+  const raw = String(text || '').replace(/^\uFEFF/, '');
+  const lines = raw.split(/\r?\n/);
+  if (!lines.length || !lines[0].trim().startsWith('#EXTM3U')) return text;
+  const header = lines[0].trim();
+  const entries = [];
+  let current = null;
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (line.startsWith('#EXTINF')) {
+      if (current && current.url) entries.push(current);
+      current = { extinf: line, extra: [], url: '' };
+      continue;
+    }
+    if (!current) continue;
+    if (line.startsWith('#')) { current.extra.push(line); continue; }
+    if (!current.url) current.url = line;
+  }
+  if (current && current.url) entries.push(current);
+  if (!entries.length) return text;
+  const table = (health && health.channels) || {};
+  const decorated = entries.map((entry) => {
+    const name = (entry.extinf.split(',').pop() || '').trim();
+    const groupAttr = /group-title="([^"]*)"/.exec(entry.extinf);
+    const group = classifyLiveGroup(name, groupAttr ? groupAttr[1] : '');
+    const channel = { name, group };
+    const item = table[nameKey(name)];
+    let status = 1;
+    if (item) {
+      const lineOk = (item.lines || {})[entry.url];
+      if (lineOk === true) status = 0;
+      else if (lineOk === false) status = 2;
+      else if (item.alive === true) status = 0;
+      else if (item.alive === false) status = 2;
+    }
+    return { entry, channel, status, rank: livePopularityRank(channel) };
+  });
+  decorated.sort((a, b) => {
+    const groupA = LIVE_GROUP_ORDER.get(a.channel.group) ?? 99;
+    const groupB = LIVE_GROUP_ORDER.get(b.channel.group) ?? 99;
+    if (groupA !== groupB) return groupA - groupB;
+    if (a.status !== b.status) return a.status - b.status;
+    for (let i = 0; i < Math.max(a.rank.length, b.rank.length); i += 1) {
+      const diff = (a.rank[i] || 0) - (b.rank[i] || 0);
+      if (diff) return diff;
+    }
+    return String(a.channel.name).localeCompare(String(b.channel.name), 'zh-CN', { numeric: true, sensitivity: 'base' });
+  });
+  // 同台还有可播线路时，直接丢掉已实测失效的冗余线路；整台都异常的保留在最后。
+  const aliveChannels = new Set();
+  for (const item of decorated) {
+    if (item.status === 0) aliveChannels.add(nameKey(item.channel.name));
+  }
+  const output = [header];
+  for (const item of decorated) {
+    if (item.status === 2 && aliveChannels.has(nameKey(item.channel.name))) continue;
+    output.push(item.entry.extinf, ...item.entry.extra, item.entry.url);
+  }
+  return `${output.join('\n')}\n`;
+}
 export const LIVE_EPG_URL = 'http://epg.51zmt.top:8000/e.xml';
 // 源顺序 = 线路优先级。前面的源先合并 → 频道的 lines[0] 来自可达率最高的源。
 // 分片探针自动淘汰假活源（运营商鉴权过期等），此处只列清单源，探针会兜底筛。
@@ -99,7 +269,7 @@ function cleanName(value) {
 
 // 规范化频道名 → canonical key，用于跨源合并同名台。
 // 核心是把不同源的写法（"CCTV 1"、"CCTV-1"、"cctv1"、"CCTV-1综合"）都映射到同一个 key。
-function nameKey(value) {
+export function nameKey(value) {
   const raw = cleanName(value).toLowerCase();
   // CCTV/CETV 数字台：先去掉中文后缀（"综合"/"新闻"/"中文国际" 等），再统一取字母+数字
   // "cctv-1综合" → strip 中文 → "cctv-1" → 提取 → "cctv1"
@@ -360,10 +530,7 @@ export function mergeLiveChannels(entries) {
     // 每个频道最多保留 5 条线路（避免合并过多垃圾备选）
     if (channel.lines.length > 5) channel.lines = channel.lines.slice(0, 5);
   }
-  const order = new Map(LIVE_GROUP_NAMES.map((name, index) => [name, index]));
-  return [...byName.values()].sort((a, b) =>
-    (order.get(a.group) ?? 99) - (order.get(b.group) ?? 99)
-    || a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' }));
+  return [...byName.values()].sort(compareLiveChannels);
 }
 
 export function queryLiveChannels(channels, { group = '', wd = '', page = 1, size = 60 } = {}) {
@@ -408,12 +575,6 @@ const MINI_LOCAL_MAX = 18;
 const MINI_PROVINCES = ['北京', '上海', '广东', '江苏', '浙江', '湖南', '山东', '安徽', '天津', '重庆',
   '福建', '河南', '湖北', '四川', '辽宁', '陕西', '江西', '广西', '云南', '黑龙江'];
 
-function miniCctvRank(channel) {
-  const flag = nameKey(channel.name).match(/^(cctv|cetv)(\d{1,2})(\+)?$/);
-  if (!flag) return [9, 0, 0];
-  return [flag[1] === 'cctv' ? 0 : 1, Number(flag[2]) || 0, flag[3] ? 1 : 0];
-}
-
 export function buildLiveMiniM3U(channels, { maxChannels = 100, maxLines = 2 } = {}) {
   const cctv = [];
   const weishi = [];
@@ -426,12 +587,12 @@ export function buildLiveMiniM3U(channels, { maxChannels = 100, maxLines = 2 } =
     else if (channel.group === '港澳台') gangao.push(channel);
     else if (channel.group === '地方') local.push(channel);
   }
-  cctv.sort((a, b) => {
-    const x = miniCctvRank(a);
-    const y = miniCctvRank(b);
-    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || String(a.name).localeCompare(String(b.name), 'zh');
-  });
-  // 地方台按省份优先级各取一条；同省内优先「新闻综合 > 综合 > 都市」，避免首屏挑到小众频道。
+  // 组内统一按「健康（正常 > 未知 > 异常）→ 国内热度」排序，异常台自然落到切片末尾被淘汰。
+  cctv.sort(compareLiveChannels);
+  weishi.sort(compareLiveChannels);
+  gangao.sort(compareLiveChannels);
+  local.sort(compareLiveChannels);
+  // 地方台按省份优先级各取一条；同省内优先可播的台，再按「新闻综合 > 综合 > 都市」。
   const localScore = (channel) => {
     const name = String(channel.name || '');
     if (name.includes('新闻综合')) return 3;
@@ -444,7 +605,7 @@ export function buildLiveMiniM3U(channels, { maxChannels = 100, maxLines = 2 } =
     if (pickedLocal.length >= MINI_LOCAL_MAX) break;
     const candidates = local.filter((channel) => !pickedLocal.includes(channel) && String(channel.name).includes(province));
     if (!candidates.length) continue;
-    candidates.sort((a, b) => localScore(b) - localScore(a));
+    candidates.sort((a, b) => liveHealthTier(a) - liveHealthTier(b) || localScore(b) - localScore(a) || compareLiveChannels(a, b));
     pickedLocal.push(candidates[0]);
   }
   for (const channel of local) {
