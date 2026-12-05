@@ -818,6 +818,7 @@ export class AdminStore {
     const accountId = Number(id);
     const tx = this.db.transaction(() => {
       this.db.prepare('DELETE FROM account_tokens WHERE account_id=?').run(accountId);
+      this.db.prepare('DELETE FROM account_oauth WHERE account_id=?').run(accountId);
       this.db.prepare('UPDATE card_keys SET account_id=NULL WHERE account_id=?').run(accountId);
       return this.db.prepare('DELETE FROM accounts WHERE id=?').run(accountId).changes > 0;
     });

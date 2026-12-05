@@ -1353,6 +1353,7 @@ export class PgAdminStore {
     try {
       await client.query('BEGIN');
       await client.query('DELETE FROM account_tokens WHERE account_id=$1', [accountId]);
+      await client.query('DELETE FROM account_oauth WHERE account_id=$1', [accountId]);
       await client.query('UPDATE card_keys SET account_id=NULL WHERE account_id=$1', [accountId]);
       const result = await client.query('DELETE FROM accounts WHERE id=$1', [accountId]);
       await client.query('COMMIT');
