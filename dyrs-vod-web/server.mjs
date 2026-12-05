@@ -3384,6 +3384,30 @@ async function handleAdmin(req, res, p, url) {
       sendJson(res, 200, { ok: true, deleted: await STORES.adminStore.deleteAccount(accountMatch[1]) });
       return;
     }
+    // 账号内嵌授权码管理：POST /cards 新增（自动生成或指定 code）并续期；
+    // PATCH /cards/<id> 修改授权码值。
+    const accountCardMatch = p.match(/^\/api\/admin\/accounts\/(\d+)\/cards(?:\/(\d+))?$/);
+    if (accountCardMatch && method === 'POST') {
+      const body = await readJsonBody(req);
+      try {
+        const result = await STORES.adminStore.addAccountCard(accountCardMatch[1], body);
+        sendJson(res, 200, { ok: true, ...result, message: `已添加授权码 ${result.code}，账号续期 ${result.days} 天` });
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: String((error && error.message) || error) });
+      }
+      return;
+    }
+    if (accountCardMatch && method === 'PATCH') {
+      if (!accountCardMatch[2]) { sendJson(res, 400, { ok: false, error: '缺少授权码 id' }); return; }
+      const body = await readJsonBody(req);
+      try {
+        const result = await STORES.adminStore.updateAccountCard(accountCardMatch[1], accountCardMatch[2], body);
+        sendJson(res, 200, { ok: true, ...result, message: `授权码已更新为 ${result.code}` });
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: String((error && error.message) || error) });
+      }
+      return;
+    }
 
     if (p === '/api/admin/cards' && method === 'GET') {
       sendJson(res, 200, {

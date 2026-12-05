@@ -181,6 +181,33 @@ table.data tr:hover td { background: rgba(255, 255, 255, 0.02); }
 .badge.used { color: var(--warn); border-color: rgba(245, 166, 35, 0.4); background: rgba(245, 166, 35, 0.08); }
 .badge.disabled { color: var(--err); border-color: rgba(255, 107, 107, 0.4); background: rgba(255, 107, 107, 0.08); }
 
+/* 账号行内授权码：只读置灰展示，编辑态才亮起 */
+.cards-cell { display: flex; flex-direction: column; gap: 6px; }
+.card-item { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.card-item .code.readonly {
+  color: var(--text-dim);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  cursor: default;
+}
+.card-item.editing .code { display: none; }
+.card-input {
+  width: 170px;
+  padding: 3px 8px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  color: #ffd28a;
+  background: rgba(255, 210, 138, 0.06);
+  border: 1px solid rgba(255, 210, 138, 0.35);
+  border-radius: 6px;
+}
+.card-input:focus { outline: none; border-color: #ffd28a; }
+.btn.tiny { font-size: 11px; padding: 2px 8px; border-radius: 6px; }
+.card-add { align-self: flex-start; margin-top: 2px; }
+
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .toolbar { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 16px; }
 .toolbar .field { margin: 0; }

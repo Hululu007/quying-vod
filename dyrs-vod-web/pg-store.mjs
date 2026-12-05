@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import pg from 'pg';
 import { hashPassword, verifyPassword } from './password.mjs';
+import { nextExpiry, generateCardCode, normalizeCardCode, isValidCardCode, sanitizeRenewDays } from './card-renew.mjs';
 
 // pg 默认把 BIGINT 解析成字符串；这里的时间戳都是 epoch 毫秒（安全整数范围内），
 // 转成 number 以保持与 MySQL / SQLite 后端一致的返回类型。
@@ -118,6 +119,19 @@ function tokenHash(token) {
 const ACCOUNT_STATUS = new Set(['active', 'disabled']);
 const USERNAME_RE = /^[A-Za-z0-9_]{3,20}$/;
 const AUTH_TOKEN_TTL_MS = Math.max(1, Number(process.env.AUTH_TOKEN_TTL_DAYS) || 180) * 86400000;
+
+function cardView(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    code: row.code,
+    days: row.days,
+    status: row.status,
+    note: row.note,
+    createdAt: row.created_at,
+    accountId: row.account_id == null ? null : row.account_id,
+  };
+}
 
 function accountView(row) {
   if (!row) return null;
@@ -1292,12 +1306,71 @@ export class PgAdminStore {
       `SELECT * FROM accounts ${clause} ORDER BY id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, size, (current - 1) * size],
     );
+    // 批量带出每个账号绑定的授权码（后台账号页内嵌管理用）
+    const accountIds = rows.map((row) => row.id);
+    const cardsByAccount = new Map();
+    if (accountIds.length) {
+      const cardRows = await this._q(
+        'SELECT id, code, days, status, note, created_at, account_id FROM card_keys WHERE account_id = ANY($1::bigint[]) ORDER BY id DESC',
+        [accountIds],
+      );
+      for (const card of cardRows) {
+        const list = cardsByAccount.get(card.account_id) || [];
+        list.push(cardView(card));
+        cardsByAccount.set(card.account_id, list);
+      }
+    }
     return {
       total,
       page: current,
       pagecount: Math.max(1, Math.ceil(total / size)),
-      list: rows.map(accountView),
+      list: rows.map((row) => ({ ...accountView(row), cards: cardsByAccount.get(row.id) || [] })),
     };
+  }
+
+  // 给账号添加授权码（留空自动生成），账号按天数自动续期。
+  async addAccountCard(accountId, { code, days } = {}) {
+    const id = Math.trunc(Number(accountId));
+    const rows = await this._q('SELECT id, username, permanent, expires_at AS "expiresAt" FROM accounts WHERE id = $1', [id]);
+    if (!rows.length) throw new Error('账号不存在');
+    const renewDays = sanitizeRenewDays(days);
+    const cardCode = code ? str(normalizeCardCode(code), 64) : generateCardCode();
+    if (!isValidCardCode(cardCode)) throw new Error('授权码格式不正确（4-64 位字母数字）');
+    const dup = await this._q('SELECT 1 AS x FROM card_keys WHERE code = $1', [cardCode]);
+    if (dup.length) throw new Error('授权码已存在');
+    const expiresAt = nextExpiry(rows[0], renewDays, now());
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO card_keys (code, days, status, note, used_at, account_id, created_at)
+         VALUES ($1, $2, 'used', '后台添加', $3, $4, $5)`,
+        [cardCode, renewDays, now(), id, now()],
+      );
+      // 永久账号到期时间保持不变；其余按续期规则写回
+      await client.query('UPDATE accounts SET expires_at = $1 WHERE id = $2', [expiresAt, id]);
+      await client.query('COMMIT');
+    } catch (error) {
+      try { await client.query('ROLLBACK'); } catch {}
+      throw error;
+    } finally {
+      client.release();
+    }
+    return { code: cardCode, days: renewDays, expiresAt };
+  }
+
+  // 修改账号下某张授权码的值（唯一性校验，天数不变）。
+  async updateAccountCard(accountId, cardId, { code } = {}) {
+    const id = Math.trunc(Number(accountId));
+    const cid = Math.trunc(Number(cardId));
+    const cardCode = str(normalizeCardCode(code), 64);
+    if (!isValidCardCode(cardCode)) throw new Error('授权码格式不正确（4-64 位字母数字）');
+    const rows = await this._q('SELECT id FROM card_keys WHERE id = $1 AND account_id = $2', [cid, id]);
+    if (!rows.length) throw new Error('授权码不存在');
+    const dup = await this._q('SELECT 1 AS x FROM card_keys WHERE code = $1 AND id <> $2', [cardCode, cid]);
+    if (dup.length) throw new Error('授权码已存在');
+    await this._q('UPDATE card_keys SET code = $1 WHERE id = $2', [cardCode, cid]);
+    return { code: cardCode };
   }
 
   async createAccount({ username, password, days, note } = {}) {

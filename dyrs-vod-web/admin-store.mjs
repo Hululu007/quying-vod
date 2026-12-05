@@ -5,6 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import Database from './sqlite-compat.mjs';
 import { hashPassword, verifyPassword } from './password.mjs';
+import { nextExpiry, generateCardCode, normalizeCardCode, isValidCardCode, sanitizeRenewDays } from './card-renew.mjs';
 
 const DEFAULT_SETTINGS = {
   site_name: '趣影',
@@ -70,6 +71,19 @@ function tokenHash(token) {
 }
 
 // 账号视图：不返回 password_hash；daysLeft 为 null 表示永久。
+function cardView(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    code: row.code,
+    days: row.days,
+    status: row.status,
+    note: row.note,
+    createdAt: row.created_at,
+    accountId: row.account_id == null ? null : row.account_id,
+  };
+}
+
 function accountView(row) {
   if (!row) return null;
   const permanent = Number(row.permanent) === 1;
@@ -763,12 +777,60 @@ export class AdminStore {
     const total = this.db.prepare(`SELECT count(*) AS n FROM accounts ${clause}`).get(...params).n;
     const rows = this.db.prepare(`SELECT * FROM accounts ${clause} ORDER BY id DESC LIMIT ? OFFSET ?`)
       .all(...params, size, (current - 1) * size);
+    // 批量带出每个账号绑定的授权码（后台账号页内嵌管理用）
+    const accountIds = rows.map((row) => row.id);
+    const cardsByAccount = new Map();
+    if (accountIds.length) {
+      const placeholders = accountIds.map(() => '?').join(',');
+      const cardRows = this.db.prepare(
+        `SELECT id, code, days, status, note, created_at, account_id FROM card_keys WHERE account_id IN (${placeholders}) ORDER BY id DESC`,
+      ).all(...accountIds);
+      for (const card of cardRows) {
+        const list = cardsByAccount.get(card.account_id) || [];
+        list.push(cardView(card));
+        cardsByAccount.set(card.account_id, list);
+      }
+    }
     return {
       total,
       page: current,
       pagecount: Math.max(1, Math.ceil(total / size)),
-      list: rows.map(accountView),
+      list: rows.map((row) => ({ ...accountView(row), cards: cardsByAccount.get(row.id) || [] })),
     };
+  }
+
+  // 给账号添加授权码（留空自动生成），账号按天数自动续期。
+  addAccountCard(accountId, { code, days } = {}) {
+    const id = Math.trunc(Number(accountId));
+    const account = this.db.prepare('SELECT id, permanent, expires_at AS expiresAt FROM accounts WHERE id = ?').get(id);
+    if (!account) throw new Error('账号不存在');
+    const renewDays = sanitizeRenewDays(days);
+    const cardCode = code ? normalizeCardCode(code) : generateCardCode();
+    if (!isValidCardCode(cardCode)) throw new Error('授权码格式不正确（4-64 位字母数字）');
+    if (this.db.prepare('SELECT 1 AS x FROM card_keys WHERE code = ?').get(cardCode)) throw new Error('授权码已存在');
+    const expiresAt = nextExpiry(account, renewDays, now());
+    this.db.transaction(() => {
+      this.db.prepare(
+        `INSERT INTO card_keys (code, days, status, note, used_at, account_id, created_at)
+         VALUES (?, ?, 'used', '后台添加', ?, ?, ?)`,
+      ).run(cardCode, renewDays, now(), id, now());
+      this.db.prepare('UPDATE accounts SET expires_at = ? WHERE id = ?').run(expiresAt, id);
+    })();
+    return { code: cardCode, days: renewDays, expiresAt };
+  }
+
+  // 修改账号下某张授权码的值（唯一性校验，天数不变）。
+  updateAccountCard(accountId, cardId, { code } = {}) {
+    const id = Math.trunc(Number(accountId));
+    const cid = Math.trunc(Number(cardId));
+    const cardCode = normalizeCardCode(code);
+    if (!isValidCardCode(cardCode)) throw new Error('授权码格式不正确（4-64 位字母数字）');
+    const card = this.db.prepare('SELECT id FROM card_keys WHERE id = ? AND account_id = ?').get(cid, id);
+    if (!card) throw new Error('授权码不存在');
+    const dup = this.db.prepare('SELECT 1 AS x FROM card_keys WHERE code = ? AND id <> ?').get(cardCode, cid);
+    if (dup) throw new Error('授权码已存在');
+    this.db.prepare('UPDATE card_keys SET code = ? WHERE id = ?').run(cardCode, cid);
+    return { code: cardCode };
   }
 
   createAccount({ username, password, days, note } = {}) {

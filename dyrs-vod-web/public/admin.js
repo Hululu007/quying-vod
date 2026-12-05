@@ -567,7 +567,65 @@
     await renderAccountsTable(host);
   }
 
-  async function renderAccountsTable(host) {
+  // 账号行内授权码管理：只读置灰展示，点「修改」才变为可编辑（保存/取消后回到置灰）；
+// 「+ 添加授权码」新增一张卡并让账号按天数自动续期。
+function accountCardItem(account, card, host) {
+  const readView = (value) => el('div', { class: 'card-item' }, [
+    el('span', { class: 'code readonly', title: '只读展示，点「修改」后可编辑' }, value),
+    el('button', {
+      class: 'btn tiny ghost',
+      onclick: () => {
+        readOnly.replaceWith(editView);
+        input.focus();
+        input.select();
+      },
+    }, '修改'),
+  ]);
+  const input = el('input', { class: 'card-input', value: card.code, maxlength: '64', placeholder: '输入新授权码' });
+  const editView = el('div', { class: 'card-item editing' }, [
+    input,
+    el('button', {
+      class: 'btn tiny',
+      onclick: async () => {
+        const value = input.value.trim();
+        if (!value) { toast('授权码不能为空', 'err'); return; }
+        try {
+          const result = await api(`/api/admin/accounts/${account.id}/cards/${card.id}`, { method: 'PATCH', body: { code: value } });
+          toast(result.message || '授权码已更新');
+          editView.replaceWith(readView(result.code));
+        } catch (error) { toast(error.message, 'err'); }
+      },
+    }, '保存'),
+    el('button', { class: 'btn tiny ghost', onclick: () => editView.replaceWith(readOnly) }, '取消'),
+  ]);
+  const readOnly = readView(card.code);
+  return readOnly;
+}
+
+function accountCardsCell(account, host) {
+  const wrap = el('div', { class: 'cards-cell' });
+  for (const card of account.cards || []) wrap.appendChild(accountCardItem(account, card, host));
+  wrap.appendChild(el('button', {
+    class: 'btn small ghost card-add',
+    onclick: async () => {
+      const code = prompt(`为 ${account.username} 添加授权码（留空自动生成）`);
+      if (code == null) return;
+      const days = prompt('续期天数（默认 30）', '30');
+      if (days == null) return;
+      try {
+        const result = await api(`/api/admin/accounts/${account.id}/cards`, {
+          method: 'POST',
+          body: { code: code.trim() || undefined, days: Math.max(1, Math.trunc(Number(days) || 30)) },
+        });
+        toast(result.message || '已添加授权码');
+        renderAccountsTable(host);
+      } catch (error) { toast(error.message, 'err'); }
+    },
+  }, '+ 添加授权码'));
+  return wrap;
+}
+
+async function renderAccountsTable(host) {
     clear(host);
     const params = new URLSearchParams();
     if (accountQuery) params.set('q', accountQuery);
@@ -589,6 +647,7 @@
           el('td', {}, el('span', { class: 'code' }, account.username)),
           el('td', {}, account.email || '—'),
           el('td', {}, el('span', { class: `badge ${state.cls}` }, state.text)),
+          el('td', { class: 'cards-cell-td' }, accountCardsCell(account, host)),
           el('td', {}, expires),
           el('td', {}, account.note || '—'),
           el('td', {}, fmtTime(account.createdAt)),
@@ -644,7 +703,7 @@
       host.appendChild(el('h3', {}, `账号列表（${data.total}）`));
       host.appendChild(data.list.length
         ? el('div', { class: 'table-wrap' }, el('table', { class: 'data' }, [
-            el('thead', {}, el('tr', {}, ['用户名', '邮箱', '状态', '有效期', '备注', '创建时间', '操作'].map((h) => el('th', {}, h)))),
+            el('thead', {}, el('tr', {}, ['用户名', '邮箱', '授权码', '状态', '有效期', '备注', '创建时间', '操作'].map((h) => el('th', {}, h)))),
             el('tbody', {}, rows),
           ]))
         : el('div', { class: 'empty' }, '暂无账号'));
