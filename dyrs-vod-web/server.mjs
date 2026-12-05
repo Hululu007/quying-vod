@@ -588,6 +588,11 @@ function isPrivateHost(hostname) {
   return false;
 }
 
+// 清单判定：容忍 BOM/前置注释空行，只要正文含 #EXTM3U 即视为有效（部分源首行前有注释/空行）。
+function looksLikeM3u8(body) {
+  return String(body || '').replace(/^\uFEFF/, '').includes('#EXTM3U');
+}
+
 function liveUrlAllowed(raw) {
   let parsed;
   try { parsed = new URL(raw); } catch { return false; }
@@ -4202,7 +4207,12 @@ async function handleRequest(req, res) {
         pending = (async () => {
           try {
             const r = await httpGetText(target.toString(), {
-              headers: { 'User-Agent': UA, Accept: 'application/x-mpegURL,*/*' },
+              headers: {
+                'User-Agent': UA,
+                Accept: 'application/x-mpegURL,text/plain,*/*',
+                'Accept-Language': 'zh-CN,zh;q=0.9',
+                Referer: `${target.origin}/`,
+              },
               timeout: LIVE_FETCH_TIMEOUT_MS,
               deadline: Date.now() + LIVE_FETCH_TIMEOUT_MS,
               followRedirects: true,
@@ -4211,7 +4221,7 @@ async function handleRequest(req, res) {
             });
             if (r.error || r.status < 200 || r.status >= 300) return { error: r.error || `HTTP ${r.status}` };
             const text = (r.body || Buffer.alloc(0)).toString('utf8');
-            if (!text.replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U')) return { error: 'not an m3u8' };
+            if (!looksLikeM3u8(text)) return { error: 'not an m3u8' };
             return { text };
           } catch (error) {
             return { error: String((error && error.message) || error) };

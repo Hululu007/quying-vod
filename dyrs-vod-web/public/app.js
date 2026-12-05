@@ -1613,16 +1613,22 @@
 
   // 播放前探活：经同源代理拉清单头部，确认返回 #EXTM3U 才算可用。
   // 代理端点 http/https 上游都支持，顺带规避 CORS 与 HTTPS 混合内容拦截。
-  async function probeLiveUrl(url, timeout = 4000) {
+  // 三态：'alive' 清单可用；'dead' 上游明确拒绝或返回非 m3u8；'unknown' 代理层不可达
+  // （5xx/408/429/超时/断连）——出口网络问题不能据此判线路已死，列表也不打失效标。
+  async function probeLiveUrl(url, timeout = 6500) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
       const res = await fetch(`/live-proxy.m3u8?url=${encodeURIComponent(url)}`, { signal: controller.signal, cache: 'no-store' });
-      if (!res.ok) return false;
+      if (!res.ok) {
+        // 5xx/408/429 多为代理或源站临时不可达；400/401/403/404/410 才按明确失败处理。
+        const transient = res.status >= 500 || res.status === 408 || res.status === 429;
+        return transient ? 'unknown' : 'dead';
+      }
       const head = (await res.text()).slice(0, 128).replace(/^\uFEFF/, '').trimStart();
-      return head.startsWith('#EXTM3U');
+      return head.startsWith('#EXTM3U') ? 'alive' : 'dead';
     } catch {
-      return false;
+      return 'unknown'; // 超时 / 断连
     } finally {
       clearTimeout(timer);
     }
@@ -1654,10 +1660,12 @@
     liveState.probeResults = {};
     order.forEach((i) => {
       probeLiveUrl(lines[i].url, 6500)
-        .then((ok) => {
+        .then((st) => {
           if (token !== liveState.token) return;
-          liveState.probeResults[i] = ok;
-          noteLiveHealth(lines[i].url, ok);
+          liveState.probeResults[i] = st === 'alive';
+          if (st === 'alive') noteLiveHealth(lines[i].url, true);
+          else if (st === 'dead') noteLiveHealth(lines[i].url, false);
+          // unknown：出口抖动，不写健康分，避免一次探不到就把活线扣分沉底
         })
         .catch(() => {});
     });
@@ -1680,18 +1688,20 @@
         const channel = todo[cursor];
         cursor += 1;
         // 并行探测该频道全部线路（最多 5 条），任一可用即视为可用；
-        // 避免"首两条死、第三条活"的频道被误标失效。
-        // 线上出口（Workers）拉国内线路常在 5~7s 才返回，超时给到 6.5s，减少误标。
+        // 只有全部线路都被明确判死才标失效；代理层不可达（unknown）不算死，避免出口
+        // 网络抖动把活频道误标成失效。线上出口拉国内线路常在 5~7s，超时给到 6.5s。
         const probes = await Promise.all(
           channel.lines.slice(0, 5).map((line) => probeLiveUrl(line.url, 6500)),
         );
         if (request !== liveState.request) return;
-        liveState.health.set(channel.id, probes.some(Boolean));
+        const alive = probes.includes('alive');
+        const allDead = probes.length > 0 && probes.every((p) => p === 'dead');
+        liveState.health.set(channel.id, alive ? true : allDead ? false : null);
         // 边探边标，用户能逐步看到失效标记，而不是等整页探完
         if (request === liveState.request) applyLiveHealthMarks();
       }
     };
-    await Promise.all([worker(), worker(), worker(), worker()]);
+    await Promise.all([worker(), worker()]);
     if (request === liveState.request) applyLiveHealthMarks();
   }
 

@@ -73,3 +73,58 @@ test('HTTPS 页面上前端自动把 HTTP 直播线路包一层同源代理', as
   const app = fs.readFileSync(new URL('./public/app.js', import.meta.url), 'utf8');
   assert.match(app, /liveProxy|protocol !== .https:.*startsWith.*http:/);
 });
+
+test('代理跟随跨域 302 到 CDN 清单并改写分片地址', async (t) => {
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/redir.m3u8') {
+      res.writeHead(302, { Location: `/cdn.m3u8` });
+      res.end();
+      return;
+    }
+    if (req.url === '/cdn.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/x-mpegURL' });
+      res.end('#EXTM3U\n#EXTINF:0,-\nhttp://cdn.example/seg.ts\n');
+      return;
+    }
+    res.writeHead(404); res.end('not found');
+  });
+  const upstreamPort = await listen(upstream);
+  t.after(() => close(upstream));
+
+  process.env.DISABLE_DB = '1';
+  process.env.VERCEL = '1';
+  process.env.ALLOW_LOCAL_PROXY = '1';
+  const { requestHandler } = await import('./server.mjs');
+  const app = http.createServer(requestHandler);
+  const appPort = await listen(app);
+  t.after(() => close(app));
+
+  const r = await get(appPort, `/live-proxy.m3u8?url=http://127.0.0.1:${upstreamPort}/redir.m3u8`);
+  assert.equal(r.status, 200);
+  assert.match(r.body, /\/live-seg\?url=http%3A%2F%2Fcdn\.example%2Fseg\.ts/);
+});
+
+test('清单前导注释空行不影响 m3u8 判定', async (t) => {
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/list.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/x-mpegURL' });
+      res.end('# vendor comment\n\n#EXTM3U\n#EXTINF:0,-\nhttp://upstream.example/seg.ts\n');
+      return;
+    }
+    res.writeHead(404); res.end('not found');
+  });
+  const upstreamPort = await listen(upstream);
+  t.after(() => close(upstream));
+
+  process.env.DISABLE_DB = '1';
+  process.env.VERCEL = '1';
+  process.env.ALLOW_LOCAL_PROXY = '1';
+  const { requestHandler } = await import('./server.mjs');
+  const app = http.createServer(requestHandler);
+  const appPort = await listen(app);
+  t.after(() => close(app));
+
+  const r = await get(appPort, `/live-proxy.m3u8?url=http://127.0.0.1:${upstreamPort}/list.m3u8`);
+  assert.equal(r.status, 200);
+  assert.match(r.body, /#EXTM3U/);
+});

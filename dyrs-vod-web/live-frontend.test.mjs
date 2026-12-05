@@ -75,3 +75,13 @@ test('首页后台缓存预热：空闲预取下一页列表与下方两屏海�
   assert.match(app, /listPrefetch\.get\(url\) \|\| await api\(url\)/);
   assert.match(app, /requestIdleCallback/);
 });
+
+test('探活三态：代理不可达记 unknown 不判死，仅全部明确判死才标失效', () => {
+  assert.match(app, /'alive' \| 'dead' \| 'unknown'|return 'unknown'/);
+  assert.match(app, /probes\.includes\('alive'\)/);
+  assert.match(app, /every\(\(p\) => p === 'dead'\)/);
+  assert.match(app, /st === 'alive'/);
+  // unknown 不写健康分：成功/失败分只在 alive/dead 分支记录
+  assert.match(app, /if \(st === 'alive'\) noteLiveHealth/);
+  assert.match(app, /else if \(st === 'dead'\) noteLiveHealth/);
+});
