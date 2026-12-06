@@ -3890,14 +3890,19 @@ async function handleRequest(req, res) {
     let orderId = '';
     try {
       const qs = `payId=${encodeURIComponent(payId)}&type=${type}&price=${encodeURIComponent(price)}&param=${encodeURIComponent(param)}&notifyUrl=${encodeURIComponent(notifyUrl)}&returnUrl=${encodeURIComponent(returnUrl)}&sign=${encodeURIComponent(sign)}`;
-      const resp = await runtimeGetText(`${ENV.PAY_BASE || 'https://mpay.loyin.de5.net'}/createOrder?${qs}`, 10000);
+      const resp = await runtimeGetText(`${ENV.PAY_BASE || 'https://mpay.loyin.de5.net'}/createOrder?${qs}`, { timeout: 10000 });
+      if (!resp || resp.status !== 200 || !resp.body) {
+        sendJson(res, 502, { ok: false, error: '支付下单失败' });
+        return;
+      }
+      const respText = Buffer.isBuffer(resp.body) ? resp.body.toString('utf-8') : String(resp.body);
       let parsed;
-      try { parsed = JSON.parse(resp); } catch { parsed = null; }
+      try { parsed = JSON.parse(respText); } catch { parsed = null; }
       if (parsed && parsed.data && (parsed.data.payUrl || parsed.data.orderId)) {
         payUrl = parsed.data.payUrl || '';
         orderId = parsed.data.orderId || '';
-      } else if (resp && /^https?:\/\//i.test(resp.trim())) {
-        payUrl = resp.trim();
+      } else if (/^https?:\/\//i.test(respText.trim())) {
+        payUrl = respText.trim();
       }
     } catch { sendJson(res, 502, { ok: false, error: '支付下单失败' }); return; }
     if (!payUrl) { sendJson(res, 502, { ok: false, error: '支付下单失败' }); return; }
