@@ -307,7 +307,7 @@ function writeBody(res, status, headers, body) {
 }
 
 // 公共只读响应：交给 Vercel 边缘 CDN 缓存，s-maxage 内不回源，降低冷启动与跨境延迟。
-function sendJsonCacheable(res, status, data, { maxAge = 30, sMaxAge = 900, stale = 7200 } = {}) {
+function sendJsonCacheable(res, status, data, { maxAge = 30, sMaxAge = 900, stale = 300 } = {}) {
   // 授权模式下缩短边缘缓存：卡密可能已过期，避免边缘仍命中旧的 200 响应。
   if (REQUIRE_CARD) {
     sMaxAge = Math.min(sMaxAge, 60);
