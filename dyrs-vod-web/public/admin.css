@@ -82,7 +82,8 @@ label { display: block; font-size: 12px; color: var(--text-dim); margin-bottom: 
   box-shadow: var(--shadow);
   text-align: center;
 }
-.login-logo { font-size: 40px; margin-bottom: 8px; }
+.login-logo { margin-bottom: 8px; }
+.login-logo img { width: 72px; height: 72px; display: block; margin: 0 auto; }
 .login-card h1 { font-size: 20px; margin: 0 0 6px; }
 .login-card .muted { margin: 0 0 22px; }
 .login-card input { margin-bottom: 12px; text-align: center; letter-spacing: 0.15em; }
@@ -106,7 +107,8 @@ label { display: block; font-size: 12px; color: var(--text-dim); margin-bottom: 
   top: 0;
   height: 100vh;
 }
-.side-brand { font-size: 16px; font-weight: 700; padding: 4px 10px 20px; }
+.side-brand { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 700; padding: 4px 10px 20px; }
+.side-brand img { width: 26px; height: 26px; display: block; }
 .side-nav { display: flex; flex-direction: column; gap: 4px; }
 .side-link {
   display: block;

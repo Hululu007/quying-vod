@@ -3857,7 +3857,7 @@ async function handleRequest(req, res) {
   // 按价格换算卡密天数。可通过 PAY_PRICE_DAYS 覆盖，如 "10:30,50:180,100:365"。
   // days === 0 表示永久；注意 0 是合法值，不能用真值判断。
   function resolvePayDays(price) {
-    const map = { '4.9': 30, '9.9': 90, '29': 365, '109': 0 };
+    const map = { '0.01': 1, '4.9': 30, '9.9': 90, '29': 365, '109': 0 };
     const n = Number(price);
     const key = Number.isFinite(n) && n > 0 ? String(n) : String(price || '').trim();
     if (Object.prototype.hasOwnProperty.call(map, key)) return Number(map[key]);

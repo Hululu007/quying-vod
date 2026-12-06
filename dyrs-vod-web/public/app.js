@@ -1084,7 +1084,7 @@
       });
       const children = [
         el('div', { class: 'auth-brand' }, [
-          el('span', { class: 'auth-logo' }, '趣'),
+          el('span', { class: 'auth-logo' }, [el('img', { src: '/logo.png', alt: '' })]),
           el('div', { class: 'auth-brand-text' }, [
             el('h3', { class: 'auth-title' }, '趣影账号'),
             el('p', { class: 'auth-sub' }, tab === 'login' ? '登录后解锁完整片库与直播' : '用激活码注册，验证邮箱后即可登录'),
@@ -2269,30 +2269,82 @@ function accountCenterCards() {
   // ---- docs ----
   // ---- 购买会员 / 卡密 ----
   const PAY_PLANS = [
-    { price: '4.9', days: 30, label: '包月' },
-    { price: '9.9', days: 90, label: '包季' },
-    { price: '29', days: 365, label: '包年' },
-    { price: '109', days: 0, label: '永久' },
+    { price: '4.9', days: 30, label: '包月', tag: '轻量体验' },
+    { price: '9.9', days: 90, label: '包季', tag: '省 33%' },
+    { price: '29', days: 365, label: '包年', tag: '推荐', featured: true },
+    { price: '109', days: 0, label: '永久', tag: '一次买断' },
   ];
+  const TRIAL_PLAN = { price: '0.01', days: 1, label: '体验卡' };
+
+  function payPerDay(plan) {
+    if (!plan.days) return '长期有效，无需续费';
+    return `日均 ¥${(Number(plan.price) / plan.days).toFixed(2)}`;
+  }
+
+  function payStep(index, title, desc) {
+    return el('div', { class: 'pay-step' }, [
+      el('span', { class: 'pay-step-index' }, index),
+      el('div', {}, [
+        el('h4', {}, title),
+        el('p', {}, desc),
+      ]),
+    ]);
+  }
 
   async function renderPay() {
     clear(app);
-    app.appendChild(el('section', { class: 'hero' }, [
+    const heroChildren = [
       el('h2', {}, '购买会员'),
-      el('p', {}, '支付成功后自动生成卡密并绑定到你的账号，用于注册或续期。'),
-    ]));
+      el('p', {}, '选择套餐后跳转收银台，支付成功自动生成卡密并绑定到当前账号；已有会员时长会自动叠加。'),
+      el('div', { class: 'pay-hero-tags' }, [
+        el('span', {}, '支付成功自动到账'),
+        el('span', {}, '绑定当前账号'),
+        el('span', {}, '时长自动叠加'),
+      ]),
+    ];
+    if (auth) {
+      heroChildren.push(el('div', { class: 'pay-account' }, [
+        el('span', {}, `当前账号：${auth.username}`),
+        el('span', {}, auth.permanent
+          ? '永久会员'
+          : auth.expiresAt
+            ? `有效期至 ${new Date(auth.expiresAt).toLocaleDateString()}`
+            : '尚未开通会员'),
+      ]));
+    }
+    app.appendChild(el('section', { class: 'hero pay-hero' }, heroChildren));
+
+    const trialBtn = el('button', { class: 'btn btn-primary pay-trial-btn', type: 'button' }, '0.01 元体验');
+    trialBtn.addEventListener('click', (e) => handleBuyPlan(e, TRIAL_PLAN));
+
     app.appendChild(el('div', { class: 'panel pay-panel' }, [
+      el('div', { class: 'pay-trial' }, [
+        el('div', { class: 'pay-trial-info' }, [
+          el('span', { class: 'pay-trial-badge' }, '新用户尝鲜'),
+          el('h3', {}, [el('span', { class: 'pay-trial-price' }, '¥0.01'), ' 体验 1 天']),
+          el('p', {}, '先体验完整片库与电视直播，满意后再升级长期套餐。'),
+        ]),
+        trialBtn,
+      ]),
       el('div', { class: 'pay-plans' }, PAY_PLANS.map((plan) => {
-        const btn = el('button', { class: 'btn btn-primary', type: 'button' }, `立即购买 ${plan.label}`);
-        const card = el('div', { class: 'pay-plan-card' }, [
-          el('div', { class: 'pay-plan-price' }, `¥${plan.price}`),
-          el('div', { class: 'pay-plan-days' }, plan.days === 0 ? '永久有效' : `${plan.days} 天`),
+        const btn = el('button', { class: 'btn btn-primary', type: 'button' }, '立即购买');
+        const card = el('div', { class: `pay-plan-card${plan.featured ? ' featured' : ''}` }, [
+          el('span', { class: 'pay-plan-tag' }, plan.tag),
           el('div', { class: 'pay-plan-label' }, plan.label),
+          el('div', { class: 'pay-plan-price' }, [el('span', { class: 'cur' }, '¥'), plan.price]),
+          el('div', { class: 'pay-plan-days' }, plan.days === 0 ? '永久有效' : `${plan.days} 天`),
+          el('div', { class: 'pay-plan-perday' }, payPerDay(plan)),
           btn,
         ]);
         btn.addEventListener('click', (e) => handleBuyPlan(e, plan));
         return card;
       })),
+      el('div', { class: 'pay-steps' }, [
+        payStep('01', '选择套餐', '按需选择包月、包季、包年或永久'),
+        payStep('02', '完成支付', '跳转收银台，选择常用支付方式'),
+        payStep('03', '自动到账', '支付成功后卡密自动绑定当前账号'),
+      ]),
+      el('p', { class: 'pay-tip' }, '若支付成功但会员未到账，请稍等片刻刷新账号中心，或联系管理员核对订单。'),
     ]));
   }
 
@@ -2303,6 +2355,7 @@ function accountCenterCards() {
       return;
     }
     const btn = event?.currentTarget;
+    const btnLabel = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '生成订单中...'; }
     try {
       const payId = `pay_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
@@ -2324,7 +2377,7 @@ function accountCenterCards() {
       window.location.href = data.data.payUrl;
     } catch (err) {
       flash(err.message || '下单失败，请稍后重试', 'warn');
-      if (btn) { btn.disabled = false; btn.textContent = '立即购买'; }
+      if (btn) { btn.disabled = false; btn.textContent = btnLabel || '立即购买'; }
     }
   }
 
