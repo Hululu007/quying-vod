@@ -3447,7 +3447,13 @@ async function handleAdmin(req, res, p, url) {
       const body = await readJsonBody(req);
       try {
         const result = await STORES.adminStore.addAccountCard(accountCardMatch[1], body);
-        sendJson(res, 200, { ok: true, ...result, message: `已添加授权码 ${result.code}，账号续期 ${result.days} 天` });
+        sendJson(res, 200, {
+          ok: true,
+          ...result,
+          message: result.days
+            ? `已添加授权码 ${result.code}，账号续期 ${result.days} 天`
+            : `已添加授权码 ${result.code}，账号已设为永久`,
+        });
       } catch (error) {
         sendJson(res, 400, { ok: false, error: String((error && error.message) || error) });
       }
@@ -3475,6 +3481,10 @@ async function handleAdmin(req, res, p, url) {
           pageSize: url.searchParams.get('pageSize'),
         }),
       });
+      return;
+    }
+    if (p === '/api/admin/cards/lookup' && method === 'GET') {
+      sendJson(res, 200, { ok: true, card: await STORES.adminStore.lookupCard(url.searchParams.get('code') || '') });
       return;
     }
     if (p === '/api/admin/cards/generate' && method === 'POST') {

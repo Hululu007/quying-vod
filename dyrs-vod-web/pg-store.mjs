@@ -1443,17 +1443,64 @@ export class PgAdminStore {
     return rows.map(cardView);
   }
 
-  // 给账号添加授权码（留空自动生成），账号按天数自动续期。
+  // 后台添加授权码前查询：按归一化 code 精确查卡密（不核销）。
+  async lookupCard(code) {
+    const key = str(normalizeCardCode(code), 64);
+    if (!isValidCardCode(key)) return null;
+    const rows = await this._q('SELECT code, days, status, account_id FROM card_keys WHERE code = $1', [key]);
+    if (!rows.length) return null;
+    const row = rows[0];
+    return { code: row.code, days: Number(row.days), status: row.status, accountId: row.account_id == null ? null : Number(row.account_id) };
+  }
+
+  // 给账号添加授权码：code 已存在时直接绑定，并按该卡密自身天数续期；
+  // 留空或新 code 时新建卡密，按 days 续期。
   async addAccountCard(accountId, { code, days } = {}) {
     const id = Math.trunc(Number(accountId));
     const rows = await this._q('SELECT id, username, permanent, expires_at AS "expiresAt" FROM accounts WHERE id = $1', [id]);
     if (!rows.length) throw new Error('账号不存在');
+    const account = rows[0];
+    const inputCode = code ? str(normalizeCardCode(code), 64) : '';
+    if (inputCode && !isValidCardCode(inputCode)) throw new Error('授权码格式不正确（4-64 位字母数字）');
+    const existingRows = inputCode ? await this._q('SELECT * FROM card_keys WHERE code = $1', [inputCode]) : [];
+    if (existingRows.length) {
+      const existing = existingRows[0];
+      if (existing.status === 'disabled') throw new Error('授权码已停用');
+      if (existing.status === 'used' && existing.account_id != null) throw new Error('授权码已被使用');
+      // 按卡密自身天数续期：0 = 永久
+      const cardDays = Number(existing.days) || 0;
+      const nowMs = now();
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        const consumed = await client.query(
+          `UPDATE card_keys SET status='used', used_at=$1, account_id=$2
+           WHERE code=$3 AND (status='unused' OR (status='used' AND account_id IS NULL))`,
+          [nowMs, id, existing.code],
+        );
+        if (!consumed.rowCount) throw new Error('授权码已被使用');
+        if (!cardDays) {
+          await client.query('UPDATE accounts SET permanent=1, expires_at=NULL WHERE id=$1', [id]);
+        } else if (Number(account.permanent) !== 1) {
+          const base = Math.max(nowMs, Number(account.expiresAt) || 0);
+          await client.query('UPDATE accounts SET expires_at=$1 WHERE id=$2', [base + cardDays * DAY_MS, id]);
+        }
+        await client.query('COMMIT');
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch {}
+        throw error;
+      } finally {
+        client.release();
+      }
+      const after = await this._q('SELECT expires_at AS "expiresAt" FROM accounts WHERE id = $1', [id]);
+      return { code: existing.code, days: cardDays, expiresAt: after.length ? after[0].expiresAt : null, bound: true };
+    }
     const renewDays = sanitizeRenewDays(days);
-    const cardCode = code ? str(normalizeCardCode(code), 64) : generateCardCode();
+    const cardCode = inputCode || generateCardCode();
     if (!isValidCardCode(cardCode)) throw new Error('授权码格式不正确（4-64 位字母数字）');
     const dup = await this._q('SELECT 1 AS x FROM card_keys WHERE code = $1', [cardCode]);
     if (dup.length) throw new Error('授权码已存在');
-    const expiresAt = nextExpiry(rows[0], renewDays, now());
+    const expiresAt = nextExpiry(account, renewDays, now());
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');

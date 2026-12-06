@@ -610,12 +610,27 @@ function accountCardsCell(account, host) {
     onclick: async () => {
       const code = prompt(`为 ${account.username} 添加授权码（留空自动生成）`);
       if (code == null) return;
-      const days = prompt('续期天数（默认 30）', '30');
-      if (days == null) return;
+      const inputCode = code.trim();
+      let days;
+      // 输入已存在的卡密：沿用卡密自身天数，不再二次弹窗
+      if (inputCode) {
+        let existing = null;
+        try { existing = (await api(`/api/admin/cards/lookup?code=${encodeURIComponent(inputCode)}`)).card; } catch {}
+        if (existing) {
+          if (existing.status === 'disabled') { toast('该卡密已停用', 'err'); return; }
+          if (existing.status === 'used' && existing.accountId != null) { toast('该卡密已被使用', 'err'); return; }
+          days = existing.days;
+        }
+      }
+      if (days === undefined) {
+        const input = prompt('续期天数（默认 30）', '30');
+        if (input == null) return;
+        days = Math.max(1, Math.trunc(Number(input) || 30));
+      }
       try {
         const result = await api(`/api/admin/accounts/${account.id}/cards`, {
           method: 'POST',
-          body: { code: code.trim() || undefined, days: Math.max(1, Math.trunc(Number(days) || 30)) },
+          body: { code: inputCode || undefined, days },
         });
         toast(result.message || '已添加授权码');
         renderAccountsTable(host);

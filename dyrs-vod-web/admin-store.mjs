@@ -899,13 +899,48 @@ export class AdminStore {
     ).all(Math.trunc(Number(accountId))).map(cardView);
   }
 
-  // 给账号添加授权码（留空自动生成），账号按天数自动续期。
+  // 后台添加授权码前查询：按归一化 code 精确查卡密（不核销）。
+  lookupCard(code) {
+    const key = normalizeCardCode(code);
+    if (!isValidCardCode(key)) return null;
+    const row = this.db.prepare('SELECT code, days, status, account_id FROM card_keys WHERE code = ?').get(key);
+    if (!row) return null;
+    return { code: row.code, days: Number(row.days), status: row.status, accountId: row.account_id == null ? null : Number(row.account_id) };
+  }
+
+  // 给账号添加授权码：code 已存在时直接绑定，并按该卡密自身天数续期；
+  // 留空或新 code 时新建卡密，按 days 续期。
   addAccountCard(accountId, { code, days } = {}) {
     const id = Math.trunc(Number(accountId));
     const account = this.db.prepare('SELECT id, permanent, expires_at AS expiresAt FROM accounts WHERE id = ?').get(id);
     if (!account) throw new Error('账号不存在');
+    const inputCode = code ? normalizeCardCode(code) : '';
+    if (inputCode && !isValidCardCode(inputCode)) throw new Error('授权码格式不正确（4-64 位字母数字）');
+    const existing = inputCode ? this.db.prepare('SELECT * FROM card_keys WHERE code = ?').get(inputCode) : null;
+    if (existing) {
+      if (existing.status === 'disabled') throw new Error('授权码已停用');
+      if (existing.status === 'used' && existing.account_id != null) throw new Error('授权码已被使用');
+      // 按卡密自身天数续期：0 = 永久
+      const cardDays = Number(existing.days) || 0;
+      const nowMs = now();
+      this.db.transaction(() => {
+        const consumed = this.db.prepare(
+          `UPDATE card_keys SET status='used', used_at=?, account_id=?
+           WHERE code=? AND (status='unused' OR (status='used' AND account_id IS NULL))`,
+        ).run(nowMs, id, existing.code);
+        if (!consumed.changes) throw new Error('授权码已被使用');
+        if (!cardDays) {
+          this.db.prepare('UPDATE accounts SET permanent=1, expires_at=NULL WHERE id=?').run(id);
+        } else if (Number(account.permanent) !== 1) {
+          const base = Math.max(nowMs, Number(account.expiresAt) || 0);
+          this.db.prepare('UPDATE accounts SET expires_at=? WHERE id=?').run(base + cardDays * DAY_MS, id);
+        }
+      })();
+      const expiresAt = this.db.prepare('SELECT expires_at AS expiresAt FROM accounts WHERE id = ?').get(id).expiresAt;
+      return { code: existing.code, days: cardDays, expiresAt, bound: true };
+    }
     const renewDays = sanitizeRenewDays(days);
-    const cardCode = code ? normalizeCardCode(code) : generateCardCode();
+    const cardCode = inputCode || generateCardCode();
     if (!isValidCardCode(cardCode)) throw new Error('授权码格式不正确（4-64 位字母数字）');
     if (this.db.prepare('SELECT 1 AS x FROM card_keys WHERE code = ?').get(cardCode)) throw new Error('授权码已存在');
     const expiresAt = nextExpiry(account, renewDays, now());
