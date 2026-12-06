@@ -1256,10 +1256,10 @@ function accountCenterCards() {
         el('span', { class: 'acct-status-label' }, '会员状态'),
         el('span', { class: `acct-status-value ${expiryValueCls}` }, expiryText),
       ]),
-      // TVBox 配置地址
+      // TVBox 配置地址：展示真实地址（账号本人的 token，可直接导入影视仓/TVBox）
       el('div', { class: 'acct-block' }, [
         el('h4', { class: 'acct-block-title' }, 'TVBox 配置地址'),
-        el('code', { class: 'acct-code' }, authPlaceholderText(cfgUrl)),
+        el('code', { class: 'acct-code' }, cfgUrl),
         el('div', { class: 'acct-row' }, [
           el('button', { class: 'btn small ghost', type: 'button', onclick: copyCfg }, '复制配置地址'),
         ]),
@@ -2440,6 +2440,9 @@ function accountCenterCards() {
     const btn = event?.currentTarget;
     const btnLabel = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '生成订单中...'; }
+    // 必须在 await 之前同步弹出空白新标签页：等待下单请求会失去用户手势上下文，
+    // 之后再 window.open 会被浏览器拦截为 null，导致原页被整页跳走。
+    const payWin = window.open('', '_blank');
     try {
       const payId = `pay_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
       const res = await fetch('/api/pay/create', {
@@ -2456,14 +2459,21 @@ function accountCenterCards() {
       if (!data.ok || !data.data || !data.data.payUrl) {
         throw new Error(data.error || '下单返回异常');
       }
-      // 新标签页打开收银台：原购买页保留并轮询订单状态，支付成功后自动打开个人中心。
-      // 弹窗被拦截时退回整页跳转兜底。
-      const payWin = window.open(data.data.payUrl, '_blank', 'noopener');
-      if (!payWin) window.location.href = data.data.payUrl;
+      if (payWin) {
+        payWin.location.href = data.data.payUrl;
+      } else {
+        // 弹窗仍被浏览器拦截：不跳走原页面，改为展示可点击入口
+        const aside = document.querySelector('.pay-aside');
+        if (aside) aside.appendChild(el('div', { class: 'pay-manual' }, [
+          el('span', {}, '新窗口被浏览器拦截，请点击：'),
+          el('a', { class: 'btn small', href: data.data.payUrl, target: '_blank', rel: 'noopener' }, '打开收银台'),
+        ]));
+      }
       startPayPolling(payId);
       flash('收银台已打开，扫码支付完成后将自动打开个人中心', 'ok');
     } catch (err) {
       stopPayPolling();
+      payWin?.close();
       flash(err.message || '下单失败，请稍后重试', 'warn');
       if (btn) { btn.disabled = false; btn.textContent = btnLabel || '立即购买'; }
     }

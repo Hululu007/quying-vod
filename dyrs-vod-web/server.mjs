@@ -3060,7 +3060,7 @@ async function handleAccountAuth(req, res, p, url) {
       const body = (await readJsonBody(req)) || {};
       const result = await STORES.adminStore.verifyEmailByCode(body.email, body.code, meta);
       res.setHeader('Set-Cookie', authCookie(req, result.token, AUTH_COOKIE_MAX_AGE));
-      sendJson(res, 200, { ok: true, account: result.account, token: result.token });
+      sendJson(res, 200, { ok: true, account: result.account, token: result.token, cards: await STORES.adminStore.accountCards(result.account.id) });
       return true;
     }
     if (p === '/api/auth/token' && method === 'POST') {
@@ -3153,12 +3153,12 @@ async function handleAccountAuth(req, res, p, url) {
           return true;
         }
         res.setHeader('Set-Cookie', authCookie(req, result.token, AUTH_COOKIE_MAX_AGE));
-        sendJson(res, 200, { ok: true, account: result.account, token: result.token });
+        sendJson(res, 200, { ok: true, account: result.account, token: result.token, cards: await STORES.adminStore.accountCards(result.account.id) });
         return true;
       }
       const result = await STORES.adminStore.loginAccount(body.username, body.password, meta);
       res.setHeader('Set-Cookie', authCookie(req, result.token, AUTH_COOKIE_MAX_AGE));
-      sendJson(res, 200, { ok: true, account: result.account, token: result.token });
+      sendJson(res, 200, { ok: true, account: result.account, token: result.token, cards: await STORES.adminStore.accountCards(result.account.id) });
       return true;
     }
     if (p === '/api/auth/renew' && method === 'POST') {
@@ -3167,7 +3167,7 @@ async function handleAccountAuth(req, res, p, url) {
       if (!account) { sendJson(res, 401, { ok: false, error: '请先登录账号' }); return true; }
       const body = (await readJsonBody(req)) || {};
       const updated = await STORES.adminStore.renewAccount(account.id, body.code);
-      sendJson(res, 200, { ok: true, account: updated });
+      sendJson(res, 200, { ok: true, account: updated, cards: await STORES.adminStore.accountCards(account.id) });
       return true;
     }
     sendJson(res, 404, { ok: false, error: 'not found' });

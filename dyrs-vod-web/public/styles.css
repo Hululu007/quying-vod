@@ -742,6 +742,20 @@ table.docs tr.docs-group td { background: var(--bg-soft); color: var(--text-dim)
 .pay-aside .btn { width: 100%; padding: 13px; font-size: 15px; font-weight: 700; }
 .pay-aside .btn:hover { box-shadow: 0 10px 26px rgba(201, 163, 92, 0.32); }
 .pay-tip { margin: 2px 0 0; color: var(--text-dim); font-size: 11px; line-height: 1.7; }
+/* 弹窗被浏览器拦截时的手动入口提示条 */
+.pay-manual {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed rgba(201, 163, 92, 0.5);
+  background: rgba(201, 163, 92, 0.08);
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.pay-manual a { text-decoration: none; }
 @media (max-width: 900px) {
   .pay-layout { grid-template-columns: 1fr; }
   .pay-aside { border-left: 0; border-top: 1px solid var(--border); }
