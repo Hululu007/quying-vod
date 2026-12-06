@@ -3793,7 +3793,7 @@ async function handleRequest(req, res) {
   // 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期
   if (await handleAccountAuth(req, res, p, url)) return;
 
-  if (req.method !== 'GET' && !(req.method === 'POST' && (p === '/api/vod/channel' || p === '/api/live/refresh'))) {
+  if (req.method !== 'GET' && !(req.method === 'POST' && (p === '/api/vod/channel' || p === '/api/live/refresh' || p === '/api/pay/create'))) {
     sendJson(res, 405, { ok: false, error: 'method not allowed' });
     return;
   }

@@ -2290,13 +2290,13 @@ function accountCenterCards() {
           el('div', { class: 'pay-plan-label' }, plan.label),
           btn,
         ]);
-        btn.addEventListener('click', () => handleBuyPlan(plan));
+        btn.addEventListener('click', (e) => handleBuyPlan(e, plan));
         return card;
       })),
     ]));
   }
 
-  async function handleBuyPlan(plan) {
+  async function handleBuyPlan(event, plan) {
     await refreshAuth();
     if (!auth) {
       openAuthModal('login');
