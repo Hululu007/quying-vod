@@ -577,6 +577,13 @@ export class AdminStore {
     return this.db.prepare('SELECT * FROM pay_orders WHERE order_id = ?').get(str(orderId, 64)) || null;
   }
 
+  // 查账号最近一笔订单：支付系统回跳时可能不携带订单号，用它兜底定位。
+  getLatestPayOrder(accountId) {
+    if (!accountId) return null;
+    return this.db.prepare('SELECT * FROM pay_orders WHERE account_id = ? ORDER BY created_at DESC, id DESC LIMIT 1')
+      .get(Number(accountId)) || null;
+  }
+
   markPayOrderPaid(payId, reallyPrice, orderId, cardCode, accountId, days) {
     const nowMs = now();
     const tx = this.db.transaction(() => {

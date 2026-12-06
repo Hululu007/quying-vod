@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>支付结果 - 趣影</title>
+  <link rel="icon" href="/favicon-32.png">
+  <style>
+    :root {
+      --bg: #0e0c11; --card: #1a1720; --border: #2c2532;
+      --text: #efe6d6; --dim: #a79a87;
+      --accent: #c9a35c; --teal: #33e3cc; --err: #ff4d5e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background:
+        radial-gradient(120% 70% at 50% -10%, rgba(241, 207, 134, 0.14), transparent 60%),
+        var(--bg);
+      display: flex; align-items: center; justify-content: center; padding: 32px 16px;
+    }
+    .card {
+      width: 100%; max-width: 460px;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 18px; padding: 36px 34px; text-align: center;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+    }
+    .logo img { width: 56px; height: 56px; object-fit: contain; }
+    h1 { margin: 18px 0 8px; font-size: 22px; letter-spacing: 1px; }
+    .sub { margin: 0 0 22px; color: var(--dim); font-size: 13px; line-height: 1.8; }
+    .spinner {
+      width: 34px; height: 34px; margin: 0 auto 14px;
+      border: 3px solid var(--border); border-top-color: var(--accent);
+      border-radius: 50%; animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .check {
+      width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 50%;
+      background: rgba(51, 227, 204, 0.14); color: var(--teal);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 34px; font-weight: 700;
+    }
+    .card-box {
+      margin: 18px 0; padding: 14px 16px; border: 1px dashed var(--border);
+      border-radius: 12px; background: var(--bg);
+      font-size: 17px; letter-spacing: 2px; font-family: Consolas, Menlo, monospace;
+      word-break: break-all;
+    }
+    .meta { color: var(--dim); font-size: 13px; margin: 4px 0 18px; }
+    .btns { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+    .btn {
+      padding: 12px 26px; border-radius: 12px; border: none; cursor: pointer;
+      font-size: 14px; font-weight: 600; font-family: inherit;
+      background: linear-gradient(135deg, var(--accent), var(--teal)); color: #17130d;
+      transition: transform 0.15s, opacity 0.2s;
+    }
+    .btn:hover { transform: translateY(-1px); opacity: 0.92; }
+    .btn.ghost { background: var(--card); border: 1px solid var(--border); color: var(--text); }
+    .err { color: var(--err); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo"><img src="/logo.png" alt="趣影"></div>
+    <h1>支付结果</h1>
+    <p class="sub" id="statusText">正在确认支付结果，请稍候…</p>
+    <div id="body"></div>
+    <div class="btns">
+      <button class="btn" id="goHome">返回首页</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+      const params = new URLSearchParams(location.search);
+      const qs = params.get('orderId') || params.get('orderNo') || params.get('outTradeNo') || params.get('payId');
+      const statusText = document.getElementById('statusText');
+      const body = document.getElementById('body');
+      document.getElementById('goHome').addEventListener('click', () => { location.href = '/'; });
+
+      let orderData = null; // 已支付成功后保留结果，超时前可继续显示
+      const POLL_INTERVAL = 2000;
+      const POLL_LIMIT = 90000; // 异步回调可能有延迟，等 90 秒
+
+      async function poll() {
+        try {
+          const res = await fetch(`/api/pay/status${qs ? `?orderId=${encodeURIComponent(qs)}` : '?latest=1'}`, {
+            credentials: 'same-origin', headers: { Accept: 'application/json' },
+          });
+          if (res.status === 401) throw new Error('请先登录');
+          const data = await res.json();
+          if (!data || data.ok !== true) throw new Error(data && data.error || '查询失败');
+          const d = data.data || {};
+          if (d.state === 'paid') {
+            orderData = d;
+            renderPaid(d);
+            return true;
+          }
+          return false;
+        } catch (e) {
+          // 单次查询失败不打断轮询（网络抖动很常见），连续失败才提示。
+          if (String(e.message).includes('请先登录')) { renderTimeout('登录状态已失效，请返回首页重新登录后查看订单。'); return true; }
+          return false;
+        }
+      }
+
+      function renderPaid(d) {
+        statusText.textContent = '支付成功，会员已开通！';
+        statusText.classList.remove('err');
+        body.innerHTML = '';
+        const card = document.createElement('div');
+        card.className = 'card-box';
+        card.textContent = d.cardCode || '（卡密已自动绑定到账号）';
+        body.appendChild(card);
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        const days = d.days;
+        meta.textContent = days === null || days === undefined
+          ? `实付 ¥${d.reallyPrice || ''} · 卡密已绑定当前账号`
+          : (days === 0 ? `实付 ¥${d.reallyPrice || ''} · 永久有效` : `实付 ¥${d.reallyPrice || ''} · 已开通 ${days} 天`);
+        body.appendChild(meta);
+
+        body.appendChild(Object.assign(document.createElement('button'), {
+          className: 'btn ghost', textContent: '复制卡密',
+        })).addEventListener('click', async (e) => {
+          if (!d.cardCode) return;
+          try { await navigator.clipboard.writeText(d.cardCode); e.target.textContent = '已复制'; }
+          catch { e.target.textContent = '复制失败，请手动记录'; }
+        });
+        document.getElementById('goHome').textContent = '返回首页';
+      }
+
+      function renderTimeout(reason) {
+        statusText.textContent = reason || '暂未检测到支付结果';
+        statusText.classList.add('err');
+        body.innerHTML = '';
+        const p = document.createElement('p');
+        p.className = 'sub';
+        p.textContent = '支付系统回调可能仍在路上，请稍后刷新本页，或返回首页在账号中心确认会员到账。';
+        body.appendChild(p);
+      }
+
+      (async () => {
+        const deadline = Date.now() + POLL_LIMIT;
+        while (Date.now() < deadline) {
+          if (await poll()) return;
+          await new Promise((r) => setTimeout(r, POLL_INTERVAL));
+        }
+        if (!orderData) renderTimeout();
+      })();
+    })();
+  </script>
+</body>
+</html>

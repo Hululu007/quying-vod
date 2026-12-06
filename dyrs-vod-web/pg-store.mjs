@@ -1352,6 +1352,13 @@ export class PgAdminStore {
     return rows[0] || null;
   }
 
+  // 查账号最近一笔订单：支付系统回跳时可能不携带订单号，用它兜底定位。
+  async getLatestPayOrder(accountId) {
+    if (!accountId) return null;
+    const rows = await this._q('SELECT * FROM pay_orders WHERE account_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1', [Number(accountId)]);
+    return rows[0] || null;
+  }
+
   async markPayOrderPaid(payId, reallyPrice, orderId, cardCode, accountId, days) {
     const nowMs = now();
     const client = await this.pool.connect();

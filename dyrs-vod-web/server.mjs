@@ -4006,16 +4006,29 @@ async function handleRequest(req, res) {
   }
 
   // GET /api/pay/status：查询订单状态（需登录）。
+  // 支持 orderId / payId 精确查询；两者都缺且 latest=1 时查当前账号最近一笔订单
+  // （支付系统回跳时可能不带订单号，返回页用它兜底轮询）。
   if (p === '/api/pay/status') {
     const orderId = String(url.searchParams.get('orderId') || '').trim();
     const payId = String(url.searchParams.get('payId') || '').trim();
-    if (!orderId && !payId) { sendJson(res, 400, { ok: false, error: 'orderId or payId is required' }); return; }
+    const latest = String(url.searchParams.get('latest') || '') === '1';
+    if (!orderId && !payId && !latest) { sendJson(res, 400, { ok: false, error: 'orderId, payId 或 latest=1 需提供其一' }); return; }
     const token = extractAuthToken(req, url);
     const account = token ? await STORES.adminStore.accountFromToken(token) : null;
-    const order = orderId ? await STORES.adminStore.getPayOrderByOrderId(orderId) : await STORES.adminStore.getPayOrderByPayId(payId);
+    if (!account) { sendJson(res, 401, { ok: false, error: '请先登录' }); return; }
+    let order = null;
+    if (orderId) order = await STORES.adminStore.getPayOrderByOrderId(orderId);
+    else if (payId) order = await STORES.adminStore.getPayOrderByPayId(payId);
+    else order = await STORES.adminStore.getLatestPayOrder(account.id);
     if (!order) { sendJson(res, 404, { ok: false, error: '订单不存在' }); return; }
-    if (account && order.account_id && Number(order.account_id) !== Number(account.id)) { sendJson(res, 403, { ok: false, error: '无权查看该订单' }); return; }
-    sendJson(res, 200, { ok: true, data: { state: order.state, reallyPrice: order.really_price || '', cardCode: order.card_code || '', payId: order.pay_id } });
+    if (order.account_id && Number(order.account_id) !== Number(account.id)) { sendJson(res, 403, { ok: false, error: '无权查看该订单' }); return; }
+    sendJson(res, 200, { ok: true, data: { state: order.state, reallyPrice: order.really_price || '', cardCode: order.card_code || '', payId: order.pay_id, days: order.days === null || order.days === undefined ? null : Number(order.days) } });
+    return;
+  }
+
+  // 支付完成回跳页：支付系统付完后跳转到这里，页面轮询订单状态并发卡结果。
+  if (p === '/pay/return' || p === '/pay/return/') {
+    serveFile(res, path.join(PUBLIC_DIR, 'pay-return.html'));
     return;
   }
 
