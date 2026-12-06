@@ -1232,11 +1232,7 @@ function accountCenterCards() {
       : auth.expiresAt
         ? `到期时间：${new Date(auth.expiresAt).toLocaleString()}（剩 ${auth.daysLeft} 天）`
         : '未激活（添加授权码后自动激活）';
-    const expiryBadge = auth.permanent
-      ? { text: '永久会员', cls: 'gold' }
-      : auth.expiresAt
-        ? { text: `剩 ${auth.daysLeft} 天`, cls: auth.daysLeft <= 3 ? 'hot' : 'teal' }
-        : { text: '未激活', cls: 'muted' };
+    const expiryValueCls = auth.permanent ? 'permanent' : (auth.expiresAt && auth.daysLeft <= 3 ? 'warn' : '');
     const cfgUrl = `${location.origin}/api/vod/tvbox?token=${encodeURIComponent(auth.token)}`;
     const copyCfg = async () => {
       try { await navigator.clipboard.writeText(cfgUrl); } catch { /* 忽略剪贴板失败 */ }
@@ -1245,36 +1241,37 @@ function accountCenterCards() {
     const err = el('p', { class: 'auth-error' });
     modalCard.appendChild(el('button', { class: 'modal-close', type: 'button', 'aria-label': '关闭', onclick: closeModal }, '×'));
     modalCard.appendChild(el('div', { class: 'acct-view' }, [
-      // 头部：头像 + 账号身份 + 状态/有效期徽章
+      // 头部：轻量头像 + 账号名 + 状态徽章
       el('div', { class: 'acct-head' }, [
         el('div', { class: 'acct-avatar' }, (auth.username || '趣').slice(0, 1)),
         el('div', { class: 'acct-id' }, [
           el('h3', { class: 'acct-name' }, auth.username || '未命名账号'),
           el('div', { class: 'acct-tags' }, [
             el('span', { class: `acct-badge ${auth.status === 'active' ? 'teal' : 'muted'}` }, statusText),
-            el('span', { class: `acct-badge ${expiryBadge.cls}` }, expiryBadge.text),
           ]),
         ]),
       ]),
-      // 信息双栏：TVBox 配置 / 会员状态
-      el('div', { class: 'acct-grid' }, [
-        el('div', { class: 'acct-cell' }, [
-          el('h4', {}, 'TVBox 配置地址'),
-          el('code', { class: 'acct-code' }, authPlaceholderText(cfgUrl)),
+      // 会员状态：高亮横幅
+      el('div', { class: 'acct-status' }, [
+        el('span', { class: 'acct-status-label' }, '会员状态'),
+        el('span', { class: `acct-status-value ${expiryValueCls}` }, expiryText),
+      ]),
+      // TVBox 配置地址
+      el('div', { class: 'acct-block' }, [
+        el('h4', { class: 'acct-block-title' }, 'TVBox 配置地址'),
+        el('code', { class: 'acct-code' }, authPlaceholderText(cfgUrl)),
+        el('div', { class: 'acct-row' }, [
           el('button', { class: 'btn small ghost', type: 'button', onclick: copyCfg }, '复制配置地址'),
-        ]),
-        el('div', { class: 'acct-cell' }, [
-          el('h4', {}, '会员状态'),
-          el('p', { class: 'acct-expiry' }, expiryText),
         ]),
       ]),
       // 我的授权码（只读置灰，点「修改」可编辑）
       el('div', { class: 'acct-block' }, [
-        el('h4', {}, '我的授权码'),
+        el('h4', { class: 'acct-block-title' }, '我的授权码'),
         accountCenterCards(),
       ]),
       // 续期
-      el('div', { class: 'acct-block acct-renew' }, [
+      el('div', { class: 'acct-block' }, [
+        el('h4', { class: 'acct-block-title' }, '输入授权码续期'),
         el('div', { class: 'acct-renew-row' }, [
           renew,
           el('button', {
