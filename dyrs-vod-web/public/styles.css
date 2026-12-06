@@ -719,6 +719,26 @@ table.docs tr.docs-group td { background: var(--bg-soft); color: var(--text-dim)
   text-align: center;
   font-weight: 800;
 }
+.pay-channel { display: flex; flex-direction: column; gap: 8px; }
+.pay-channel-label { color: var(--text-dim); font-size: 12px; }
+.pay-channel-group { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pay-channel-btn {
+  padding: 9px 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-soft);
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color .15s, color .15s, background .15s;
+}
+.pay-channel-btn:hover { border-color: rgba(201, 163, 92, 0.5); color: var(--text); }
+.pay-channel-btn.active {
+  border-color: rgba(201, 163, 92, 0.75);
+  background: rgba(201, 163, 92, 0.14);
+  color: var(--accent);
+}
 .pay-aside .btn { width: 100%; padding: 13px; font-size: 15px; font-weight: 700; }
 .pay-aside .btn:hover { box-shadow: 0 10px 26px rgba(201, 163, 92, 0.32); }
 .pay-tip { margin: 2px 0 0; color: var(--text-dim); font-size: 11px; line-height: 1.7; }

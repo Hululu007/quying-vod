@@ -2298,6 +2298,7 @@ function accountCenterCards() {
     ]));
 
     let selected = TRIAL_PLAN;
+    let payChannel = 1;
 
     const summaryPlan = el('div', { class: 'pay-summary-plan' });
     const summaryPrice = el('div', { class: 'pay-summary-price' });
@@ -2311,7 +2312,23 @@ function accountCenterCards() {
       summaryBtn.textContent = selected.price === '0.01' ? '0.01 元体验' : '立即支付';
     }
     renderSummary();
-    summaryBtn.addEventListener('click', (e) => handleBuyPlan(e, selected));
+    summaryBtn.addEventListener('click', (e) => handleBuyPlan(e, selected, payChannel));
+
+    const channelBtns = {
+      1: el('button', { class: 'pay-channel-btn active', type: 'button' }, '微信支付'),
+      2: el('button', { class: 'pay-channel-btn', type: 'button' }, '支付宝'),
+    };
+    Object.entries(channelBtns).forEach(([key, btn]) => {
+      btn.addEventListener('click', () => {
+        payChannel = Number(key);
+        Object.values(channelBtns).forEach((n) => n.classList.remove('active'));
+        btn.classList.add('active');
+      });
+    });
+    const channelPicker = el('div', { class: 'pay-channel' }, [
+      el('span', { class: 'pay-channel-label' }, '支付方式'),
+      el('div', { class: 'pay-channel-group' }, [channelBtns[1], channelBtns[2]]),
+    ]);
 
     function planRow(plan, extraClass = '') {
       const row = el('div', { class: `pay-plan-row${extraClass ? ` ${extraClass}` : ''}` }, [
@@ -2351,6 +2368,7 @@ function accountCenterCards() {
             '卡密绑定当前账号',
             '会员时长自动叠加',
           ].map((text) => el('li', {}, text))),
+          channelPicker,
           summaryBtn,
           el('p', { class: 'pay-tip' }, '若支付成功但会员未到账，请稍等片刻刷新账号中心，或联系管理员核对订单。'),
         ]),
@@ -2359,7 +2377,7 @@ function accountCenterCards() {
     app.appendChild(panel);
   }
 
-  async function handleBuyPlan(event, plan) {
+  async function handleBuyPlan(event, plan, channel = 1) {
     await refreshAuth();
     if (!auth) {
       openAuthModal('login');
@@ -2374,7 +2392,7 @@ function accountCenterCards() {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ payId, type: 1, price: plan.price }),
+        body: JSON.stringify({ payId, type: channel === 2 ? 2 : 1, price: plan.price }),
       });
       if (!res.ok) {
         const errText = await res.text().catch(() => res.statusText);
