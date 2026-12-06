@@ -589,6 +589,25 @@ table.docs tr.docs-group td { background: var(--bg-soft); color: var(--text-dim)
 .live-line.unknown .live-line-tag,
 .live-line.checking .live-line-tag { background: rgba(255, 255, 255, .08); color: var(--text-dim); }
 .live-list-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-bottom: 1px solid var(--border); }
+
+/* 购买会员页面 */
+.pay-panel { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; padding-top: 10px; }
+.pay-plan-card {
+  background: var(--card-hover);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  transition: transform .15s, border-color .15s;
+}
+.pay-plan-card:hover { transform: translateY(-2px); border-color: var(--accent); }
+.pay-plan-price { font-size: 30px; font-weight: 700; color: var(--accent); letter-spacing: 1px; }
+.pay-plan-days { font-size: 13px; color: var(--text-dim); }
+.pay-plan-label { font-size: 15px; font-weight: 600; color: var(--text); }
 .live-list-head h3 { margin: 0; font-size: 16px; }
 .live-list-head span { color: var(--text-dim); font-size: 11px; }
 .live-channel-list { max-height: 700px; overflow-y: auto; padding: 8px; }

@@ -2267,6 +2267,67 @@ function accountCenterCards() {
   }
 
   // ---- docs ----
+  // ---- 购买会员 / 卡密 ----
+  const PAY_PLANS = [
+    { price: '4.9', days: 30, label: '包月' },
+    { price: '9.9', days: 90, label: '包季' },
+    { price: '29', days: 365, label: '包年' },
+    { price: '109', days: 0, label: '永久' },
+  ];
+
+  async function renderPay() {
+    clear(app);
+    app.appendChild(el('section', { class: 'hero' }, [
+      el('h2', {}, '购买会员'),
+      el('p', {}, '支付成功后自动生成卡密并绑定到你的账号，用于注册或续期。'),
+    ]));
+    app.appendChild(el('div', { class: 'panel pay-panel' }, [
+      el('div', { class: 'pay-plans' }, PAY_PLANS.map((plan) => {
+        const btn = el('button', { class: 'btn btn-primary', type: 'button' }, `立即购买 ${plan.label}`);
+        const card = el('div', { class: 'pay-plan-card' }, [
+          el('div', { class: 'pay-plan-price' }, `¥${plan.price}`),
+          el('div', { class: 'pay-plan-days' }, plan.days === 0 ? '永久有效' : `${plan.days} 天`),
+          el('div', { class: 'pay-plan-label' }, plan.label),
+          btn,
+        ]);
+        btn.addEventListener('click', () => handleBuyPlan(plan));
+        return card;
+      })),
+    ]));
+  }
+
+  async function handleBuyPlan(plan) {
+    await refreshAuth();
+    if (!auth) {
+      openAuthModal('login');
+      return;
+    }
+    const btn = event?.currentTarget;
+    if (btn) { btn.disabled = true; btn.textContent = '生成订单中...'; }
+    try {
+      const payId = `pay_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      const res = await fetch('/api/pay/create', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ payId, type: 1, price: plan.price }),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => res.statusText);
+        throw new Error(`下单失败：${res.status} ${errText}`);
+      }
+      const data = await res.json();
+      if (!data.ok || !data.data || !data.data.payUrl) {
+        throw new Error(data.error || '下单返回异常');
+      }
+      // 跳转到支付系统完成支付
+      window.location.href = data.data.payUrl;
+    } catch (err) {
+      flash(err.message || '下单失败，请稍后重试', 'warn');
+      if (btn) { btn.disabled = false; btn.textContent = '立即购买'; }
+    }
+  }
+
   function renderDocs() {
     clear(app);
     app.appendChild(el('section', { class: 'hero' }, [
@@ -2383,6 +2444,7 @@ function accountCenterCards() {
     else if (v === 'channels') renderChannels();
     else if (v === 'live') { ensureHls().catch(() => {}); renderLive(); }
     else if (v === 'tvbox') renderTvbox();
+    else if (v === 'pay') renderPay();
     else if (v === 'docs') renderDocs();
   }
 
