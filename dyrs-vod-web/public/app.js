@@ -2405,6 +2405,35 @@ function accountCenterCards() {
     app.appendChild(panel);
   }
 
+  // 收银台在新标签页打开后，原页面轮询订单状态：支付系统付完未必自动回跳，
+  // 但其异步回调一定会把订单标记为已支付，检测到后直接打开个人中心，
+  // 让用户在原页看到会员已到账，不必依赖收银台跳转。
+  let payPollTimer = null;
+  function stopPayPolling() {
+    if (payPollTimer) { clearInterval(payPollTimer); payPollTimer = null; }
+  }
+  function startPayPolling(payId) {
+    stopPayPolling();
+    const deadline = Date.now() + 90000; // 异步回调可能有延迟，最多等 90 秒
+    payPollTimer = setInterval(async () => {
+      if (Date.now() > deadline) {
+        stopPayPolling();
+        flash('未检测到支付结果，请稍后到账号中心确认会员到账', 'warn');
+        return;
+      }
+      try {
+        const res = await fetch(`/api/pay/status?payId=${encodeURIComponent(payId)}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+        if (res.status === 401) { stopPayPolling(); return; }
+        const data = await res.json();
+        if (data && data.ok && data.data && data.data.state === 'paid') {
+          stopPayPolling();
+          flash('支付成功，会员已到账！', 'ok');
+          openAccountModal();
+        }
+      } catch { /* 网络抖动，继续轮询 */ }
+    }, 2000);
+  }
+
   async function handleBuyPlan(event, plan, channel = 1) {
     await refreshAuth();
     if (!auth) {
@@ -2430,9 +2459,14 @@ function accountCenterCards() {
       if (!data.ok || !data.data || !data.data.payUrl) {
         throw new Error(data.error || '下单返回异常');
       }
-      // 跳转到支付系统完成支付
-      window.location.href = data.data.payUrl;
+      // 新标签页打开收银台：原购买页保留并轮询订单状态，支付成功后自动打开个人中心。
+      // 弹窗被拦截时退回整页跳转兜底。
+      const payWin = window.open(data.data.payUrl, '_blank', 'noopener');
+      if (!payWin) window.location.href = data.data.payUrl;
+      startPayPolling(payId);
+      flash('收银台已打开，扫码支付完成后将自动打开个人中心', 'ok');
     } catch (err) {
+      stopPayPolling();
       flash(err.message || '下单失败，请稍后重试', 'warn');
       if (btn) { btn.disabled = false; btn.textContent = btnLabel || '立即购买'; }
     }
