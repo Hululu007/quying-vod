@@ -1156,7 +1156,7 @@ export class PgAdminStore {
         const inserted = await this.pool.query(
           `INSERT INTO accounts (username, username_key, password_hash, status, permanent, expires_at, note, created_at, email, email_key, email_verified)
            VALUES ($1, $2, $3, 'active', 0, $4, '', $5, $6, $7, 1) RETURNING id`,
-          [username, username.toLowerCase(), passwordHash, now() + 30 * DAY_MS, now(), emailValue, emailValue],
+          [username, username.toLowerCase(), passwordHash, now() + 1 * DAY_MS, now(), emailValue, emailValue],
         );
         row = (await this._q('SELECT * FROM accounts WHERE id = $1', [inserted.rows[0].id]))[0];
         await this.pool.query(

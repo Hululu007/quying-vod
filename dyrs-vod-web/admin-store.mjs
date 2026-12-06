@@ -708,7 +708,7 @@ export class AdminStore {
         const info = this.db.prepare(`INSERT INTO accounts
           (username, username_key, password_hash, status, permanent, expires_at, note, created_at, email, email_key, email_verified)
           VALUES (?, ?, ?, 'active', 0, ?, '', ?, ?, ?, 1)`)
-          .run(username, username.toLowerCase(), passwordHash, now() + 30 * DAY_MS, now(), emailValue, emailValue);
+          .run(username, username.toLowerCase(), passwordHash, now() + 1 * DAY_MS, now(), emailValue, emailValue);
         row = this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(Number(info.lastInsertRowid));
         this.db.prepare(`INSERT OR IGNORE INTO account_oauth
           (provider, subject, account_id, email, created_at) VALUES (?, ?, ?, ?, ?)`)
