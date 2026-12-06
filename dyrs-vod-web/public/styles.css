@@ -899,6 +899,106 @@ table.docs tr.docs-group td { background: var(--bg-soft); color: var(--text-dim)
   border: none;
   box-shadow: none;
 }
+/* 账号中心：比登录弹窗略宽的个人主页式布局 */
+.modal-card:has(.acct-view) {
+  max-width: 560px;
+  padding: 8px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+.acct-view {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: min(540px, 92vw);
+  margin: 0 auto;
+  padding: 26px 26px 20px;
+  border-radius: 22px;
+  border: 1px solid rgba(201, 163, 92, 0.22);
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(201, 163, 92, 0.15), transparent 62%),
+    linear-gradient(180deg, rgba(30, 26, 36, 0.98), rgba(18, 15, 22, 0.99));
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+/* 头部：头像 + 账号 + 状态徽章 */
+.acct-head { display: flex; align-items: center; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.acct-avatar {
+  flex: none;
+  width: 52px; height: 52px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 16px;
+  font-size: 22px; font-weight: 800; color: #17130d;
+  background: linear-gradient(135deg, #f0cd83, #c9a35c 60%, #33e3cc);
+  box-shadow: 0 10px 24px rgba(201, 163, 92, 0.3);
+}
+.acct-id { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.acct-name { margin: 0; font-size: 20px; letter-spacing: 0.01em; }
+.acct-tags { display: flex; gap: 8px; flex-wrap: wrap; }
+.acct-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px; font-weight: 600;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  background: rgba(255, 255, 255, 0.04);
+}
+.acct-badge.teal { color: var(--teal); border-color: rgba(51, 227, 204, 0.35); background: rgba(51, 227, 204, 0.07); }
+.acct-badge.gold { color: #f0cd83; border-color: rgba(240, 205, 131, 0.45); background: rgba(201, 163, 92, 0.12); }
+.acct-badge.hot { color: var(--warn); border-color: rgba(245, 176, 74, 0.45); background: rgba(245, 176, 74, 0.1); }
+.acct-badge.muted { color: var(--text-dim); }
+/* 信息双栏 */
+.acct-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.acct-cell {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+}
+.acct-cell h4 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; color: var(--text-dim); }
+.acct-code {
+  margin: 0;
+  font-size: 11.5px; line-height: 1.6;
+  color: #ffd28a;
+  word-break: break-all;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 210, 138, 0.06);
+  border: 1px dashed rgba(255, 210, 138, 0.3);
+}
+.acct-expiry { margin: 0; font-size: 13px; color: var(--text); line-height: 1.6; }
+/* 区块 */
+.acct-block { display: flex; flex-direction: column; gap: 10px; }
+.acct-block h4 { margin: 0; font-size: 13.5px; letter-spacing: 0.04em; }
+.acct-block h4::before {
+  content: '';
+  display: inline-block;
+  width: 4px; height: 14px; margin-right: 8px;
+  border-radius: 2px;
+  vertical-align: -2px;
+  background: var(--accent-grad);
+}
+.acct-renew-row { display: flex; gap: 10px; }
+.acct-renew-row input {
+  flex: 1; min-width: 0;
+  padding: 11px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text);
+  font: inherit; font-size: 14px;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.acct-renew-row input::placeholder { color: rgba(255, 255, 255, 0.28); }
+.acct-renew-row input:focus {
+  outline: none;
+  border-color: rgba(201, 163, 92, 0.75);
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: 0 0 0 3px rgba(201, 163, 92, 0.14);
+}
+.acct-foot { display: flex; justify-content: center; padding-top: 4px; border-top: 1px solid var(--border); }
 .auth-form {
   position: relative;
   display: flex;
@@ -1070,6 +1170,9 @@ table.docs tr.docs-group td { background: var(--bg-soft); color: var(--text-dim)
 @media (max-width: 520px) {
   .modal-card:has(.auth-form) { padding: 0; }
   .auth-form { width: 100%; padding: 24px 20px 22px; border-radius: 18px; }
+  .modal-card:has(.acct-view) { padding: 0; }
+  .acct-view { width: 100%; padding: 22px 18px 18px; border-radius: 18px; }
+  .acct-grid { grid-template-columns: 1fr; }
 }
 .flash-banner { position: fixed; top: 18px; left: 50%; transform: translateX(-50%); z-index: 999; max-width: min(560px, 90vw); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); }
 
