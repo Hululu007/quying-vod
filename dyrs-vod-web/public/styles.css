@@ -592,145 +592,139 @@ table.docs tr.docs-group td { background: var(--bg-soft); color: var(--text-dim)
 .live-list-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-bottom: 1px solid var(--border); }
 
 /* 购买会员页面 */
-.pay-hero { padding: 38px 34px; }
-.pay-hero-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
-.pay-hero-tags span {
-  padding: 5px 12px;
-  border-radius: 999px;
-  border: 1px solid rgba(201, 163, 92, 0.28);
-  background: rgba(201, 163, 92, 0.08);
-  color: var(--text-dim);
-  font-size: 12px;
+.pay-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
 }
+.pay-header h2 { margin: 0 0 6px; font-size: 24px; letter-spacing: 1px; }
+.pay-header p { margin: 0; color: var(--text-dim); font-size: 13px; line-height: 1.7; max-width: 560px; }
 .pay-account {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 14px;
-  margin-top: 16px;
   padding: 8px 14px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: rgba(0, 0, 0, 0.25);
   color: var(--text-dim);
   font-size: 12px;
+  white-space: nowrap;
 }
 .pay-account span:first-child { color: var(--text); }
 
-.pay-panel { display: block; padding: 26px; }
-.pay-trial {
+.pay-panel { display: block; padding: 0; overflow: hidden; }
+.pay-layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 0; align-items: stretch; }
+.pay-main { display: flex; flex-direction: column; min-width: 0; }
+
+.pay-list { display: flex; flex-direction: column; }
+.pay-plan-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  flex-wrap: wrap;
-  margin-bottom: 22px;
-  padding: 16px 22px;
-  border-radius: 14px;
-  border: 1px solid rgba(51, 227, 204, 0.35);
-  background: linear-gradient(120deg, rgba(51, 227, 204, 0.12), rgba(201, 163, 92, 0.1));
+  gap: 14px;
+  padding: 18px 22px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.16s, box-shadow 0.16s;
 }
-.pay-trial-badge {
-  display: inline-block;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: rgba(51, 227, 204, 0.18);
-  border: 1px solid rgba(51, 227, 204, 0.4);
-  color: #33e3cc;
-  font-size: 11px;
-  font-weight: 600;
+.pay-plan-row:last-child { border-bottom: 0; }
+.pay-plan-row + .pay-plan-row { border-top: 0; }
+.pay-plan-row:hover { background: rgba(255, 255, 255, 0.03); transform: none; }
+.pay-plan-row.selected {
+  background: linear-gradient(120deg, rgba(201, 163, 92, 0.12), rgba(51, 227, 204, 0.05));
+  box-shadow: inset 3px 0 0 var(--accent);
 }
-.pay-trial h3 { margin: 8px 0 4px; font-size: 20px; font-weight: 700; }
-.pay-trial-price { color: var(--accent); font-size: 26px; font-weight: 800; }
-.pay-trial p { margin: 0; color: var(--text-dim); font-size: 12px; line-height: 1.6; }
-.pay-trial-btn { flex: none; padding: 11px 26px; }
-.pay-plans { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-.pay-plan-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 30px 18px 20px;
-  border-radius: 16px;
-  border: 1px solid var(--border);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.006));
-  transition: transform 0.18s, border-color 0.18s, box-shadow 0.18s;
+.pay-plan-row.trial.selected { box-shadow: inset 3px 0 0 var(--teal); }
+.pay-plan-radio {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  transition: border-color 0.16s, background 0.16s;
 }
-.pay-plan-card:hover {
-  transform: translateY(-3px);
-  border-color: rgba(201, 163, 92, 0.55);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.35);
+.pay-plan-row.selected .pay-plan-radio {
+  border-color: var(--accent);
+  background: radial-gradient(circle at center, var(--accent) 0 4px, transparent 5px);
 }
-.pay-plan-card.featured {
-  border-color: rgba(201, 163, 92, 0.65);
-  background: linear-gradient(180deg, rgba(201, 163, 92, 0.15), rgba(51, 227, 204, 0.05));
-  box-shadow: 0 18px 46px rgba(201, 163, 92, 0.16);
-}
-.pay-plan-tag {
-  position: absolute;
-  top: -11px;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 3px 11px;
+.pay-plan-row.trial.selected .pay-plan-radio { border-color: var(--teal); background: radial-gradient(circle at center, var(--teal) 0 4px, transparent 5px); }
+.pay-plan-meta { flex: 1; min-width: 0; }
+.pay-plan-name { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--text); }
+.pay-plan-chip {
+  padding: 1px 8px;
   border-radius: 999px;
   background: var(--accent-grad);
   color: #17130d;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
+}
+.pay-plan-sub { margin-top: 4px; color: var(--text-dim); font-size: 12px; }
+.pay-plan-amount {
+  display: flex;
+  align-items: baseline;
+  gap: 1px;
+  color: var(--accent);
+  font-size: 24px;
+  font-weight: 800;
   white-space: nowrap;
 }
-.pay-plan-label { font-size: 15px; font-weight: 600; color: var(--text); }
-.pay-plan-price {
+.pay-plan-amount .cur { font-size: 14px; font-weight: 600; }
+
+.pay-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 26px 24px;
+  border-left: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(201, 163, 92, 0.08), rgba(255, 255, 255, 0.01));
+}
+.pay-aside h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.pay-summary-plan { color: var(--text-dim); font-size: 13px; }
+.pay-summary-price {
   display: flex;
   align-items: baseline;
   gap: 2px;
-  margin-top: 2px;
   color: var(--accent);
-  font-size: 38px;
+  font-size: 42px;
   font-weight: 800;
-  letter-spacing: 0.5px;
-  line-height: 1.1;
+  line-height: 1;
 }
-.pay-plan-price .cur { font-size: 18px; font-weight: 600; }
-.pay-plan-days { font-size: 12px; color: var(--text-dim); }
-.pay-plan-perday { font-size: 11px; color: var(--text-dim); opacity: 0.8; }
-.pay-plan-card .btn { width: 100%; margin-top: 14px; padding: 11px 12px; }
-.pay-plan-card.featured .btn { box-shadow: 0 8px 22px rgba(201, 163, 92, 0.25); }
-
-.pay-steps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  margin-top: 22px;
-  padding: 18px 20px;
-  border-radius: 14px;
-  border: 1px dashed var(--border);
-  background: rgba(255, 255, 255, 0.02);
-}
-.pay-step { display: flex; align-items: flex-start; gap: 10px; }
-.pay-step-index {
-  flex: none;
-  padding: 2px 7px;
-  border-radius: 8px;
-  background: var(--accent-grad);
-  color: #17130d;
+.pay-summary-price .cur { font-size: 19px; font-weight: 600; }
+.pay-summary-features { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.pay-summary-features li {
+  position: relative;
+  padding-left: 23px;
+  color: var(--text-dim);
   font-size: 12px;
+}
+.pay-summary-features li::before {
+  content: "✓";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: rgba(51, 227, 204, 0.16);
+  color: var(--teal);
+  font-size: 10px;
+  line-height: 15px;
+  text-align: center;
   font-weight: 800;
 }
-.pay-step h4 { margin: 0 0 3px; font-size: 13px; }
-.pay-step p { margin: 0; color: var(--text-dim); font-size: 11px; line-height: 1.6; }
-.pay-tip { margin: 14px 0 0; color: var(--text-dim); font-size: 11px; text-align: center; line-height: 1.7; }
+.pay-aside .btn { width: 100%; padding: 13px; font-size: 15px; font-weight: 700; }
+.pay-aside .btn:hover { box-shadow: 0 10px 26px rgba(201, 163, 92, 0.32); }
+.pay-tip { margin: 2px 0 0; color: var(--text-dim); font-size: 11px; line-height: 1.7; }
 @media (max-width: 900px) {
-  .pay-plans { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .pay-steps { grid-template-columns: 1fr; }
-}
-@media (max-width: 560px) {
-  .pay-plans { grid-template-columns: 1fr; }
-  .pay-hero { padding: 30px 22px; }
-  .pay-panel { padding: 20px; }
-  .pay-trial { padding: 16px 18px; }
-  .pay-trial-btn { width: 100%; }
+  .pay-layout { grid-template-columns: 1fr; }
+  .pay-aside { border-left: 0; border-top: 1px solid var(--border); }
 }
 .live-list-head h3 { margin: 0; font-size: 16px; }
 .live-list-head span { color: var(--text-dim); font-size: 11px; }

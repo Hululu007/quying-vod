@@ -2276,76 +2276,87 @@ function accountCenterCards() {
   ];
   const TRIAL_PLAN = { price: '0.01', days: 1, label: '体验卡' };
 
-  function payPerDay(plan) {
-    if (!plan.days) return '长期有效，无需续费';
-    return `日均 ¥${(Number(plan.price) / plan.days).toFixed(2)}`;
-  }
-
-  function payStep(index, title, desc) {
-    return el('div', { class: 'pay-step' }, [
-      el('span', { class: 'pay-step-index' }, index),
-      el('div', {}, [
-        el('h4', {}, title),
-        el('p', {}, desc),
-      ]),
-    ]);
-  }
-
   async function renderPay() {
     clear(app);
-    const heroChildren = [
-      el('h2', {}, '购买会员'),
-      el('p', {}, '选择套餐后跳转收银台，支付成功自动生成卡密并绑定到当前账号；已有会员时长会自动叠加。'),
-      el('div', { class: 'pay-hero-tags' }, [
-        el('span', {}, '支付成功自动到账'),
-        el('span', {}, '绑定当前账号'),
-        el('span', {}, '时长自动叠加'),
-      ]),
-    ];
-    if (auth) {
-      heroChildren.push(el('div', { class: 'pay-account' }, [
-        el('span', {}, `当前账号：${auth.username}`),
-        el('span', {}, auth.permanent
-          ? '永久会员'
-          : auth.expiresAt
-            ? `有效期至 ${new Date(auth.expiresAt).toLocaleDateString()}`
-            : '尚未开通会员'),
-      ]));
-    }
-    app.appendChild(el('section', { class: 'hero pay-hero' }, heroChildren));
+    const accountInfo = auth
+      ? el('div', { class: 'pay-account' }, [
+          el('span', {}, `当前账号：${auth.username}`),
+          el('span', {}, auth.permanent
+            ? '永久会员'
+            : auth.expiresAt
+              ? `有效期至 ${new Date(auth.expiresAt).toLocaleDateString()}`
+              : '尚未开通会员'),
+        ])
+      : null;
 
-    const trialBtn = el('button', { class: 'btn btn-primary pay-trial-btn', type: 'button' }, '0.01 元体验');
-    trialBtn.addEventListener('click', (e) => handleBuyPlan(e, TRIAL_PLAN));
-
-    app.appendChild(el('div', { class: 'panel pay-panel' }, [
-      el('div', { class: 'pay-trial' }, [
-        el('div', { class: 'pay-trial-info' }, [
-          el('span', { class: 'pay-trial-badge' }, '新用户尝鲜'),
-          el('h3', {}, [el('span', { class: 'pay-trial-price' }, '¥0.01'), ' 体验 1 天']),
-          el('p', {}, '先体验完整片库与电视直播，满意后再升级长期套餐。'),
-        ]),
-        trialBtn,
+    app.appendChild(el('header', { class: 'pay-header' }, [
+      el('div', {}, [
+        el('h2', {}, '购买会员'),
+        el('p', {}, '选择套餐后跳转收银台，支付成功自动生成卡密并绑定到当前账号；已有会员时长会自动叠加。'),
       ]),
-      el('div', { class: 'pay-plans' }, PAY_PLANS.map((plan) => {
-        const btn = el('button', { class: 'btn btn-primary', type: 'button' }, '立即购买');
-        const card = el('div', { class: `pay-plan-card${plan.featured ? ' featured' : ''}` }, [
-          el('span', { class: 'pay-plan-tag' }, plan.tag),
-          el('div', { class: 'pay-plan-label' }, plan.label),
-          el('div', { class: 'pay-plan-price' }, [el('span', { class: 'cur' }, '¥'), plan.price]),
-          el('div', { class: 'pay-plan-days' }, plan.days === 0 ? '永久有效' : `${plan.days} 天`),
-          el('div', { class: 'pay-plan-perday' }, payPerDay(plan)),
-          btn,
-        ]);
-        btn.addEventListener('click', (e) => handleBuyPlan(e, plan));
-        return card;
-      })),
-      el('div', { class: 'pay-steps' }, [
-        payStep('01', '选择套餐', '按需选择包月、包季、包年或永久'),
-        payStep('02', '完成支付', '跳转收银台，选择常用支付方式'),
-        payStep('03', '自动到账', '支付成功后卡密自动绑定当前账号'),
-      ]),
-      el('p', { class: 'pay-tip' }, '若支付成功但会员未到账，请稍等片刻刷新账号中心，或联系管理员核对订单。'),
+      accountInfo,
     ]));
+
+    let selected = TRIAL_PLAN;
+
+    const summaryPlan = el('div', { class: 'pay-summary-plan' });
+    const summaryPrice = el('div', { class: 'pay-summary-price' });
+    const summaryBtn = el('button', { class: 'btn btn-primary', type: 'button' }, '0.01 元体验');
+
+    function renderSummary() {
+      summaryPlan.textContent = `${selected.label} · ${selected.days === 0 ? '永久有效' : `${selected.days} 天`}`;
+      summaryPrice.innerHTML = '';
+      summaryPrice.appendChild(el('span', { class: 'cur' }, '¥'));
+      summaryPrice.appendChild(document.createTextNode(selected.price));
+      summaryBtn.textContent = selected.price === '0.01' ? '0.01 元体验' : '立即支付';
+    }
+    renderSummary();
+    summaryBtn.addEventListener('click', (e) => handleBuyPlan(e, selected));
+
+    function planRow(plan, extraClass = '') {
+      const row = el('div', { class: `pay-plan-row${extraClass ? ` ${extraClass}` : ''}` }, [
+        el('span', { class: 'pay-plan-radio' }, ''),
+        el('div', { class: 'pay-plan-meta' }, [
+          el('div', { class: 'pay-plan-name' }, [
+            el('span', {}, plan.label),
+            plan.tag ? el('span', { class: 'pay-plan-chip' }, plan.tag) : null,
+          ]),
+          el('div', { class: 'pay-plan-sub' }, plan.days === 0 ? '永久有效，无需续费' : `${plan.days} 天${plan.days >= 30 ? ` · 日均 ¥${(Number(plan.price) / plan.days).toFixed(2)}` : ''}`),
+        ]),
+        el('div', { class: 'pay-plan-amount' }, [el('span', { class: 'cur' }, '¥'), plan.price]),
+      ]);
+      row.addEventListener('click', () => {
+        selected = plan;
+        panel.querySelectorAll('.pay-plan-row').forEach((n) => n.classList.remove('selected'));
+        row.classList.add('selected');
+        renderSummary();
+      });
+      return row;
+    }
+
+    const panel = el('div', { class: 'panel pay-panel' }, [
+      el('div', { class: 'pay-layout' }, [
+        el('div', { class: 'pay-main' }, [
+          el('div', { class: 'pay-list' }, [
+            planRow(TRIAL_PLAN, 'trial selected'),
+            ...PAY_PLANS.map((plan) => planRow(plan, plan.featured ? 'featured' : '')),
+          ]),
+        ]),
+        el('aside', { class: 'pay-aside' }, [
+          el('h3', {}, '订单摘要'),
+          summaryPlan,
+          summaryPrice,
+          el('ul', { class: 'pay-summary-features' }, [
+            '支付成功自动到账',
+            '卡密绑定当前账号',
+            '会员时长自动叠加',
+          ].map((text) => el('li', {}, text))),
+          summaryBtn,
+          el('p', { class: 'pay-tip' }, '若支付成功但会员未到账，请稍等片刻刷新账号中心，或联系管理员核对订单。'),
+        ]),
+      ]),
+    ]);
+    app.appendChild(panel);
   }
 
   async function handleBuyPlan(event, plan) {
