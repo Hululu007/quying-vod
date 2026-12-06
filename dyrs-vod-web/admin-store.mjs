@@ -697,9 +697,22 @@ export class AdminStore {
       }
       row = this.db.prepare('SELECT * FROM accounts WHERE email_key = ?').get(emailValue);
       if (!row) {
-        const error = new Error('该邮箱还没有趣影账号，请先用激活码注册');
-        error.code = 'OAUTH_NO_ACCOUNT';
-        throw error;
+        // 第三方账号未绑定且邮箱尚未注册：自动建号，第三方已验证邮箱，直接激活并给予 30 天试用期。
+        const baseName = emailValue.split('@')[0] || 'oauth';
+        let username = baseName;
+        let suffix = 0;
+        while (this.db.prepare('SELECT 1 AS x FROM accounts WHERE username_key = ?').get(username.toLowerCase())) {
+          username = `${baseName}${suffix += 1}`;
+        }
+        const passwordHash = hashPassword(crypto.randomBytes(32).toString('hex'));
+        const info = this.db.prepare(`INSERT INTO accounts
+          (username, username_key, password_hash, status, permanent, expires_at, note, created_at, email, email_key, email_verified)
+          VALUES (?, ?, ?, 'active', 0, ?, '', ?, ?, ?, 1)`)
+          .run(username, username.toLowerCase(), passwordHash, now() + 30 * DAY_MS, now(), emailValue, emailValue);
+        row = this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(Number(info.lastInsertRowid));
+        this.db.prepare(`INSERT OR IGNORE INTO account_oauth
+          (provider, subject, account_id, email, created_at) VALUES (?, ?, ?, ?, ?)`)
+          .run(prov, sub, Number(row.id), emailValue, now());
       }
       this.db.prepare(`INSERT OR IGNORE INTO account_oauth
         (provider, subject, account_id, email, created_at) VALUES (?, ?, ?, ?, ?)`)

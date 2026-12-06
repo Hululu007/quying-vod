@@ -1143,9 +1143,28 @@ export class PgAdminStore {
       }
       row = (await this._q('SELECT * FROM accounts WHERE email_key = $1', [emailValue]))[0];
       if (!row) {
-        const error = new Error('该邮箱还没有趣影账号，请先用激活码注册');
-        error.code = 'OAUTH_NO_ACCOUNT';
-        throw error;
+        // 第三方账号未绑定且邮箱尚未注册：自动建号，第三方已验证邮箱，直接激活并给予 30 天试用期。
+        const baseName = emailValue.split('@')[0] || 'oauth';
+        let username = baseName;
+        let suffix = 0;
+        while (true) {
+          const { rows: exists } = await this._q('SELECT 1 AS x FROM accounts WHERE username_key = $1', [username.toLowerCase()]);
+          if (!exists[0]) break;
+          username = `${baseName}${suffix += 1}`;
+        }
+        const passwordHash = hashPassword(crypto.randomBytes(32).toString('hex'));
+        const inserted = await this.pool.query(
+          `INSERT INTO accounts (username, username_key, password_hash, status, permanent, expires_at, note, created_at, email, email_key, email_verified)
+           VALUES ($1, $2, $3, 'active', 0, $4, '', $5, $6, $7, 1) RETURNING id`,
+          [username, username.toLowerCase(), passwordHash, now() + 30 * DAY_MS, now(), emailValue, emailValue],
+        );
+        row = (await this._q('SELECT * FROM accounts WHERE id = $1', [inserted.rows[0].id]))[0];
+        await this.pool.query(
+          `INSERT INTO account_oauth (provider, subject, account_id, email, created_at)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (provider, subject) DO NOTHING`,
+          [prov, sub, Number(row.id), emailValue, now()],
+        );
       }
       await this.pool.query(
         `INSERT INTO account_oauth (provider, subject, account_id, email, created_at)
