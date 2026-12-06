@@ -336,6 +336,27 @@ const SCHEMA = [
    )`,
   // 兼容已建表的老库
   `ALTER TABLE live_custom_sources ADD COLUMN IF NOT EXISTS payload TEXT NOT NULL DEFAULT ''`,
+  // 支付订单：记录用户支付请求，支付成功后自动生成卡密。
+  `CREATE TABLE IF NOT EXISTS pay_orders (
+     id BIGSERIAL PRIMARY KEY,
+     pay_id VARCHAR(64) NOT NULL UNIQUE,
+     order_id VARCHAR(64),
+     type INT NOT NULL DEFAULT 1,
+     price VARCHAR(32) NOT NULL DEFAULT '',
+     really_price VARCHAR(32) NOT NULL DEFAULT '',
+     param TEXT NOT NULL DEFAULT '',
+     notify_url TEXT NOT NULL DEFAULT '',
+     return_url TEXT NOT NULL DEFAULT '',
+     state VARCHAR(16) NOT NULL DEFAULT 'unpaid',
+     sign VARCHAR(64) NOT NULL DEFAULT '',
+     card_code VARCHAR(64),
+     account_id BIGINT,
+     days INT NOT NULL DEFAULT 30,
+     created_at BIGINT NOT NULL,
+     updated_at BIGINT NOT NULL
+   )`,
+  'CREATE INDEX IF NOT EXISTS idx_pay_state ON pay_orders (state, created_at)',
+  'CREATE INDEX IF NOT EXISTS idx_pay_account ON pay_orders (account_id)',
 ];
 
 function connectionUrl(env = process.env) {
@@ -1280,6 +1301,65 @@ export class PgAdminStore {
     if (!token) return false;
     const result = await this.pool.query('DELETE FROM account_tokens WHERE token = $1', [tokenHash(token)]);
     return result.rowCount > 0;
+  }
+
+  // ---------------- Pay orders ----------------
+
+  async createPayOrder({ payId, type, price, param, notifyUrl, returnUrl, accountId, days }) {
+    const nowMs = now();
+    const result = await this.pool.query(
+      `INSERT INTO pay_orders (pay_id, order_id, type, price, really_price, param, notify_url, return_url, state, sign, card_code, account_id, days, created_at, updated_at)
+       VALUES ($1, NULL, $2, $3, '', $4, $5, $6, 'unpaid', '', NULL, $7, $8, $9, $9)
+       RETURNING id`,
+      [str(payId, 64), Number(type) || 1, str(price, 32), str(param, 2000), str(notifyUrl, 500), str(returnUrl, 500), accountId ? Number(accountId) : null, Math.max(0, Math.trunc(Number(days) || 30)), nowMs],
+    );
+    return result.rows[0];
+  }
+
+  async getPayOrderByPayId(payId) {
+    const rows = await this._q('SELECT * FROM pay_orders WHERE pay_id = $1', [str(payId, 64)]);
+    return rows[0] || null;
+  }
+
+  async getPayOrderByOrderId(orderId) {
+    const rows = await this._q('SELECT * FROM pay_orders WHERE order_id = $1', [str(orderId, 64)]);
+    return rows[0] || null;
+  }
+
+  async markPayOrderPaid(payId, reallyPrice, orderId, cardCode, accountId, days) {
+    const nowMs = now();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const rows = await client.query('SELECT * FROM pay_orders WHERE pay_id = $1 FOR UPDATE', [str(payId, 64)]);
+      const row = rows[0];
+      if (!row) throw new Error('支付订单不存在');
+      if (row.state === 'paid') return row; // 幂等：已支付则不重复处理
+      await client.query(
+        `UPDATE pay_orders SET state='paid', really_price=$2, order_id=COALESCE($3, order_id), card_code=$4, account_id=COALESCE($5, account_id), days=$6, updated_at=$7 WHERE pay_id=$1`,
+        [str(payId, 64), str(reallyPrice, 32), str(orderId, 64), str(cardCode, 64), accountId ? Number(accountId) : null, Math.max(0, Math.trunc(Number(days) || 30)), nowMs],
+      );
+      await client.query('COMMIT');
+      return row;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async createCard(code, days, accountId, note) {
+    const nowMs = now();
+    try {
+      await this.pool.query(
+        'INSERT INTO card_keys (code, days, status, note, account_id, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (code) DO NOTHING',
+        [str(code, 40).toUpperCase(), Math.max(0, Math.trunc(Number(days) || 30)), 'unused', str(note, 200), accountId ? Number(accountId) : null, nowMs],
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async getAccount(id) {

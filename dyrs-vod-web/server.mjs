@@ -3844,6 +3844,114 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // 按价格换算卡密天数。可通过 PAY_PRICE_DAYS 覆盖，如 "10:30,50:180,100:365"。
+  function resolvePayDays(price) {
+    const map = { '10': 30, '20': 60, '50': 180, '100': 365, '198': 730, '298': 1095 };
+    const key = String(price || '').trim();
+    if (map[key]) return Number(map[key]);
+    for (const item of String(ENV.PAY_PRICE_DAYS || '').split(',')) {
+      const [p, d] = String(item).split(':').map((s) => s.trim());
+      if (p && p === key) return Number(d) || 0;
+    }
+    return 30;
+  }
+
+  const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  function genCardCode() {
+    const seg = () => Array.from({ length: 4 }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('');
+    return `QY-${seg()}-${seg()}-${seg()}`;
+  }
+
+  // ---- 支付接口：创建订单、回调通知、查询状态 ----
+
+  // POST /api/pay/create：创建支付订单（需登录）。
+  // body: { payId, type, price, param? }
+  // 签名：md5(payId + param + type + price + PAY_KEY)
+  if (p === '/api/pay/create') {
+    if (req.method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+    const token = extractAuthToken(req, url);
+    const account = token ? await STORES.adminStore.accountFromToken(token) : null;
+    if (!account) { sendJson(res, 401, { ok: false, error: '请先登录' }); return; }
+    const tw = throttleWait(req, 'paycreate', 20);
+    if (tw) { tooManyAttempts(res, tw); return; }
+    throttleHit(req, 'paycreate', 60 * 1000);
+    let body;
+    try { body = await readJsonBody(req); } catch { sendJson(res, 400, { ok: false, error: 'invalid json' }); return; }
+    const payId = String(body.payId || '').trim();
+    const type = Number(body.type) || 1;
+    const price = String(body.price || '').trim();
+    const param = String(body.param || '').trim();
+    if (!payId || !price) { sendJson(res, 400, { ok: false, error: 'payId and price are required' }); return; }
+    const key = ENV.PAY_KEY || '';
+    const sign = crypto.createHash('md5').update(`${payId}${param}${type}${price}${key}`).digest('hex');
+    const notifyUrl = ENV.PAY_NOTIFY_URL || `${base}/pay/notify`;
+    const returnUrl = ENV.PAY_RETURN_URL || `${base}/pay/return`;
+    let payUrl = '';
+    let orderId = '';
+    try {
+      const qs = `payId=${encodeURIComponent(payId)}&type=${type}&price=${encodeURIComponent(price)}&param=${encodeURIComponent(param)}&notifyUrl=${encodeURIComponent(notifyUrl)}&returnUrl=${encodeURIComponent(returnUrl)}&sign=${encodeURIComponent(sign)}`;
+      const resp = await runtimeGetText(`${ENV.PAY_BASE || 'https://mpay.loyin.de5.net'}/createOrder?${qs}`, 10000);
+      let parsed;
+      try { parsed = JSON.parse(resp); } catch { parsed = null; }
+      if (parsed && parsed.data && (parsed.data.payUrl || parsed.data.orderId)) {
+        payUrl = parsed.data.payUrl || '';
+        orderId = parsed.data.orderId || '';
+      } else if (resp && /^https?:\/\//i.test(resp.trim())) {
+        payUrl = resp.trim();
+      }
+    } catch { sendJson(res, 502, { ok: false, error: '支付下单失败' }); return; }
+    if (!payUrl) { sendJson(res, 502, { ok: false, error: '支付下单失败' }); return; }
+    try {
+      const days = resolvePayDays(price);
+      await STORES.adminStore.createPayOrder({ payId, type, price, param, notifyUrl, returnUrl, accountId: account.id, days });
+    } catch { sendJson(res, 500, { ok: false, error: '订单入库失败' }); return; }
+    sendJson(res, 200, { ok: true, data: { payUrl, orderId } });
+    return;
+  }
+
+  // GET /pay/notify：支付异步回调（公开）。原样返回 success。
+  if (p === '/pay/notify') {
+    const payId = String(url.searchParams.get('payId') || '').trim();
+    const param = String(url.searchParams.get('param') || '').trim();
+    const type = String(url.searchParams.get('type') || '').trim();
+    const price = String(url.searchParams.get('price') || '').trim();
+    const reallyPrice = String(url.searchParams.get('reallyPrice') || '').trim();
+    const sign = String(url.searchParams.get('sign') || '').trim();
+    if (!payId || !sign) { writeBody(res, 400, {}, Buffer.from('fail')); return; }
+    const key = ENV.PAY_KEY || '';
+    const expectSign = crypto.createHash('md5').update(`${payId}${param}${type}${price}${reallyPrice}${key}`).digest('hex');
+    if (expectSign !== sign) { writeBody(res, 400, {}, Buffer.from('fail')); return; }
+    const order = await STORES.adminStore.getPayOrderByPayId(payId);
+    if (!order) { writeBody(res, 404, {}, Buffer.from('fail')); return; }
+    if (order.state === 'paid') { writeBody(res, 200, {}, Buffer.from('success')); return; }
+    const days = order.days || 30;
+    const accountId = order.account_id || null;
+    let created = false;
+    let cardCode = genCardCode();
+    for (let i = 0; i < 5 && !created; i += 1) {
+      created = await STORES.adminStore.createCard(cardCode, days, accountId, `pay:${payId}`);
+      if (!created) cardCode = genCardCode();
+    }
+    if (!created) { writeBody(res, 500, {}, Buffer.from('fail')); return; }
+    await STORES.adminStore.markPayOrderPaid(payId, reallyPrice || price, order.order_id || '', cardCode, accountId, days);
+    writeBody(res, 200, {}, Buffer.from('success'));
+    return;
+  }
+
+  // GET /api/pay/status：查询订单状态（需登录）。
+  if (p === '/api/pay/status') {
+    const orderId = String(url.searchParams.get('orderId') || '').trim();
+    const payId = String(url.searchParams.get('payId') || '').trim();
+    if (!orderId && !payId) { sendJson(res, 400, { ok: false, error: 'orderId or payId is required' }); return; }
+    const token = extractAuthToken(req, url);
+    const account = token ? await STORES.adminStore.accountFromToken(token) : null;
+    const order = orderId ? await STORES.adminStore.getPayOrderByOrderId(orderId) : await STORES.adminStore.getPayOrderByPayId(payId);
+    if (!order) { sendJson(res, 404, { ok: false, error: '订单不存在' }); return; }
+    if (account && order.account_id && Number(order.account_id) !== Number(account.id)) { sendJson(res, 403, { ok: false, error: '无权查看该订单' }); return; }
+    sendJson(res, 200, { ok: true, data: { state: order.state, reallyPrice: order.really_price || '', cardCode: order.card_code || '', payId: order.pay_id } });
+    return;
+  }
+
   // ---- 机器可读发现文档：ACP 与服务目录（RFC 9727）----
   if (p === '/.well-known/acp.json') {
     const doc = {

@@ -242,6 +242,26 @@ export class AdminStore {
         updated_at INTEGER NOT NULL,
         payload TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS pay_orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        pay_id TEXT NOT NULL UNIQUE,
+        order_id TEXT,
+        type INTEGER NOT NULL DEFAULT 1,
+        price TEXT NOT NULL DEFAULT '',
+        really_price TEXT NOT NULL DEFAULT '',
+        param TEXT NOT NULL DEFAULT '',
+        notify_url TEXT NOT NULL DEFAULT '',
+        return_url TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT 'unpaid',
+        sign TEXT NOT NULL DEFAULT '',
+        card_code TEXT,
+        account_id INTEGER,
+        days INTEGER NOT NULL DEFAULT 30,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_pay_state ON pay_orders (state, created_at);
+      CREATE INDEX IF NOT EXISTS idx_pay_account ON pay_orders (account_id);
     `);
 
     // 旧库补列：card_keys.account_id 记录该激活码绑定的账号。
@@ -510,6 +530,59 @@ export class AdminStore {
     const tx = this.db.transaction(() => {
       if (row) this.db.prepare('DELETE FROM card_devices WHERE code = ?').run(row.code);
       return this.db.prepare('DELETE FROM card_keys WHERE id = ?').run(Number(id)).changes > 0;
+    });
+    return tx();
+  }
+
+  // 为支付订单生成单张卡密并绑定账号。code 若重复则忽略。
+  createCard(code, days, accountId, note) {
+    const nowMs = now();
+    const insert = this.db.prepare('INSERT INTO card_keys (code, days, status, note, account_id, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    try {
+      insert.run(str(code, 40).toUpperCase(), Math.max(0, Math.trunc(Number(days) || 30)), 'unused', str(note, 200), accountId ? Number(accountId) : null, nowMs);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ---------------- Pay orders ----------------
+
+  createPayOrder({ payId, type, price, param, notifyUrl, returnUrl, accountId, days }) {
+    const nowMs = now();
+    const stmt = this.db.prepare(
+      `INSERT INTO pay_orders (pay_id, order_id, type, price, really_price, param, notify_url, return_url, state, sign, card_code, account_id, days, created_at, updated_at)
+       VALUES (?, NULL, ?, ?, '', ?, ?, ?, 'unpaid', '', NULL, ?, ?, ?, ?)`,
+    );
+    const info = stmt.run(
+      str(payId, 64), Number(type) || 1, str(price, 32), str(param, 2000),
+      str(notifyUrl, 500), str(returnUrl, 500),
+      accountId ? Number(accountId) : null, Math.max(0, Math.trunc(Number(days) || 30)), nowMs, nowMs,
+    );
+    return { id: info.lastInsertRowid };
+  }
+
+  getPayOrderByPayId(payId) {
+    return this.db.prepare('SELECT * FROM pay_orders WHERE pay_id = ?').get(str(payId, 64)) || null;
+  }
+
+  getPayOrderByOrderId(orderId) {
+    return this.db.prepare('SELECT * FROM pay_orders WHERE order_id = ?').get(str(orderId, 64)) || null;
+  }
+
+  markPayOrderPaid(payId, reallyPrice, orderId, cardCode, accountId, days) {
+    const nowMs = now();
+    const tx = this.db.transaction(() => {
+      const row = this.db.prepare('SELECT * FROM pay_orders WHERE pay_id = ?').get(str(payId, 64));
+      if (!row) throw new Error('支付订单不存在');
+      if (row.state === 'paid') return row; // 幂等
+      this.db.prepare(
+        `UPDATE pay_orders SET state='paid', really_price=?, order_id=COALESCE(?, order_id), card_code=?, account_id=COALESCE(?, account_id), days=?, updated_at=? WHERE pay_id=?`,
+      ).run(
+        str(reallyPrice, 32), str(orderId, 64), str(cardCode, 64),
+        accountId ? Number(accountId) : null, Math.max(0, Math.trunc(Number(days) || 30)), nowMs, str(payId, 64),
+      );
+      return row;
     });
     return tx();
   }

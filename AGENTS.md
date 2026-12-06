@@ -81,6 +81,11 @@
 - `LIVE_SEG_CACHE_TTL_MS`：直播分片（`/live-seg`）内存缓存时长，默认 60000；切台/重试/重连重复请求命中
 - `LIVE_SEG_CACHE_MAX_ITEM` / `LIVE_SEG_CACHE_MAX_BYTES`：分片缓存单片与总字节上限，默认 8MB / 64MB，超出按写入序淘汰（1080p 分片常见 2-4MB，单片上限需覆盖）
 - `PORT`：本地监听端口，默认 8000（Worker 不使用）
+- `PAY_KEY`：支付系统签名密钥（必填），需与支付系统后台 `key` 一致；缺失时下单与回调签名均会失败。
+- `PAY_BASE`：支付系统 Base URL，默认 `https://mpay.loyin.de5.net`。
+- `PAY_NOTIFY_URL`：异步回调地址，默认 `${对外域名}/pay/notify`；支付系统会 GET 该地址，须公网可达，且回调须原样返回文本 `success`。
+- `PAY_RETURN_URL`：支付完成跳转地址，默认 `${对外域名}/pay/return`。
+- `PAY_PRICE_DAYS`：价格到卡密天数映射，如 `10:30,50:180,100:365`；未命中价格默认 30 天。
 
 ## 上游采集节流
 - 每个主机独立排队，同一主机请求间隔不小于 `UPSTREAM_MIN_INTERVAL_MS`，避免并发突发
