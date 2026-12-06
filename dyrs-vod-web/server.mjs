@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_LIVE_SOURCES, LIVE_EPG_URL, LIVE_GROUP_NAMES, LiveCollector, applyLiveHealth, buildLiveM3U, buildLiveMiniM3U, parseM3U, queryLiveChannels, readLocalLiveSources, sortLiveM3UText } from './live.mjs';
-import { isWorkers, ENV, httpGetText as runtimeGetText, readAssetText } from './runtime.mjs';
+import { isWorkers, ENV, httpGetText as runtimeGetText, httpPostJson as runtimePostJson, readAssetText } from './runtime.mjs';
 
 // Workers 打包后 import.meta.url 可能为空，这里给出可用的兜底目录。
 const __dirname = path.dirname(fileURLToPath(import.meta.url || 'file:///bundle/server.mjs'));
@@ -3793,7 +3793,7 @@ async function handleRequest(req, res) {
   // 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期
   if (await handleAccountAuth(req, res, p, url)) return;
 
-  if (req.method !== 'GET' && !(req.method === 'POST' && (p === '/api/vod/channel' || p === '/api/live/refresh' || p === '/api/pay/create'))) {
+  if (req.method !== 'GET' && !(req.method === 'POST' && (p === '/api/vod/channel' || p === '/api/live/refresh' || p === '/api/pay/create' || p === '/pay/notify'))) {
     sendJson(res, 405, { ok: false, error: 'method not allowed' });
     return;
   }
@@ -3845,13 +3845,16 @@ async function handleRequest(req, res) {
   }
 
   // 按价格换算卡密天数。可通过 PAY_PRICE_DAYS 覆盖，如 "10:30,50:180,100:365"。
+  // days === 0 表示永久；注意 0 是合法值，不能用真值判断。
   function resolvePayDays(price) {
     const map = { '4.9': 30, '9.9': 90, '29': 365, '109': 0 };
-    const key = String(price || '').trim();
-    if (map[key]) return Number(map[key]);
+    const n = Number(price);
+    const key = Number.isFinite(n) && n > 0 ? String(n) : String(price || '').trim();
+    if (Object.prototype.hasOwnProperty.call(map, key)) return Number(map[key]);
     for (const item of String(ENV.PAY_PRICE_DAYS || '').split(',')) {
       const [p, d] = String(item).split(':').map((s) => s.trim());
-      if (p && p === key) return Number(d) || 0;
+      if (!p) continue;
+      if (p === key || (Number.isFinite(n) && Number(p) === n)) return Number(d) || 0;
     }
     return 30;
   }
@@ -3863,10 +3866,24 @@ async function handleRequest(req, res) {
   }
 
   // ---- 支付接口：创建订单、回调通知、查询状态 ----
+  // 对接 mpay v1.3.0：商户接口使用 HMAC-SHA256 请求头签名，回调为 POST JSON + HMAC。
+
+  const payBase = String(ENV.PAY_BASE || 'https://mpay.loyin.de5.net').replace(/\/+$/, '');
+  const payMerchantKey = String(ENV.PAY_KEY || '');
+  const payMerchantSecret = String(ENV.PAY_SECRET || '');
+  const mpayRfc3986 = (s) => encodeURIComponent(String(s)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const mpayNormalizePath = (pathname) => (pathname === '/' ? '/' : String(pathname).replace(/\/+$/, ''));
+  const mpayCanonicalQuery = (params) => Array.from(params.entries())
+    .sort((a, b) => (a[0] !== b[0] ? (a[0] < b[0] ? -1 : 1) : a[1] !== b[1] ? (a[1] < b[1] ? -1 : 1) : 0))
+    .map(([k, v]) => `${mpayRfc3986(k)}=${mpayRfc3986(v)}`)
+    .join('&');
+  const mpaySha256Hex = (text) => crypto.createHash('sha256').update(String(text)).digest('hex');
+  const mpayHmacHex = (secret, message) => crypto.createHmac('sha256', String(secret)).update(String(message)).digest('hex');
+  const mpayCanonical = (method, pathname, searchParams, timestamp, nonce, bodyHash) =>
+    [String(method).toUpperCase(), mpayNormalizePath(pathname), mpayCanonicalQuery(searchParams), String(timestamp), String(nonce), String(bodyHash)].join('\n');
 
   // POST /api/pay/create：创建支付订单（需登录）。
   // body: { payId, type, price, param? }
-  // 签名：md5(payId + param + type + price + PAY_KEY)
   if (p === '/api/pay/create') {
     if (req.method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
     const token = extractAuthToken(req, url);
@@ -3882,63 +3899,98 @@ async function handleRequest(req, res) {
     const price = String(body.price || '').trim();
     const param = String(body.param || '').trim();
     if (!payId || !price) { sendJson(res, 400, { ok: false, error: 'payId and price are required' }); return; }
-    const key = ENV.PAY_KEY || '';
-    const sign = crypto.createHash('md5').update(`${payId}${param}${type}${price}${key}`).digest('hex');
+    if (!payMerchantKey || !payMerchantSecret) {
+      sendJson(res, 500, { ok: false, error: '支付配置缺失（PAY_KEY / PAY_SECRET）' });
+      return;
+    }
     const notifyUrl = ENV.PAY_NOTIFY_URL || `${base}/pay/notify`;
     const returnUrl = ENV.PAY_RETURN_URL || `${base}/pay/return`;
+    const orderBody = JSON.stringify({ outTradeNo: payId, channel: type, amount: price, attach: param, notifyUrl, returnUrl });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const signPath = '/api/merchant/orders';
+    const signature = mpayHmacHex(
+      payMerchantSecret,
+      mpayCanonical('POST', signPath, new URLSearchParams(), ts, nonce, mpaySha256Hex(orderBody)),
+    );
     let payUrl = '';
     let orderId = '';
+    let qrUrl = '';
     try {
-      const qs = `payId=${encodeURIComponent(payId)}&type=${type}&price=${encodeURIComponent(price)}&param=${encodeURIComponent(param)}&notifyUrl=${encodeURIComponent(notifyUrl)}&returnUrl=${encodeURIComponent(returnUrl)}&sign=${encodeURIComponent(sign)}`;
-      const resp = await runtimeGetText(`${ENV.PAY_BASE || 'https://mpay.loyin.de5.net'}/createOrder?${qs}`, { timeout: 10000 });
-      if (!resp || resp.status !== 200 || !resp.body) {
-        sendJson(res, 502, { ok: false, error: '支付下单失败' });
+      const resp = await runtimePostJson(`${payBase}${signPath}`, {
+        timeout: 10000,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'x-merchant-key': payMerchantKey,
+          'x-mpay-timestamp': ts,
+          'x-mpay-nonce': nonce,
+          'x-mpay-signature': signature,
+        },
+        body: orderBody,
+      });
+      const respText = resp && resp.body ? (Buffer.isBuffer(resp.body) ? resp.body.toString('utf-8') : String(resp.body)) : '';
+      let parsed = null;
+      try { parsed = JSON.parse(respText); } catch { parsed = null; }
+      if (!resp || resp.status < 200 || resp.status >= 300 || !parsed || parsed.ok !== true) {
+        const msg = parsed && parsed.error && parsed.error.message
+          ? parsed.error.message
+          : `支付下单失败（HTTP ${resp ? resp.status : 0}）`;
+        sendJson(res, 502, { ok: false, error: msg });
         return;
       }
-      const respText = Buffer.isBuffer(resp.body) ? resp.body.toString('utf-8') : String(resp.body);
-      let parsed;
-      try { parsed = JSON.parse(respText); } catch { parsed = null; }
-      if (parsed && parsed.data && (parsed.data.payUrl || parsed.data.orderId)) {
-        payUrl = parsed.data.payUrl || '';
-        orderId = parsed.data.orderId || '';
-      } else if (/^https?:\/\//i.test(respText.trim())) {
-        payUrl = respText.trim();
-      }
+      orderId = String(parsed.data.orderNo || '');
+      payUrl = `${payBase}${String(parsed.data.payPath || (orderId ? `/pay/${orderId}` : ''))}`;
+      qrUrl = String(parsed.data.qrUrl || '');
     } catch { sendJson(res, 502, { ok: false, error: '支付下单失败' }); return; }
-    if (!payUrl) { sendJson(res, 502, { ok: false, error: '支付下单失败' }); return; }
+    if (!payUrl || !orderId) { sendJson(res, 502, { ok: false, error: '支付下单失败' }); return; }
     try {
       const days = resolvePayDays(price);
-      await STORES.adminStore.createPayOrder({ payId, type, price, param, notifyUrl, returnUrl, accountId: account.id, days });
+      await STORES.adminStore.createPayOrder({ payId, orderId, type, price, param, notifyUrl, returnUrl, accountId: account.id, days });
     } catch { sendJson(res, 500, { ok: false, error: '订单入库失败' }); return; }
-    sendJson(res, 200, { ok: true, data: { payUrl, orderId } });
+    sendJson(res, 200, { ok: true, data: { payUrl, orderId, qrUrl } });
     return;
   }
 
-  // GET /pay/notify：支付异步回调（公开）。原样返回 success。
+  // POST /pay/notify：mpay v1.3.0 支付异步回调（公开）。
+  // 回调为 POST JSON + HMAC-SHA256 签名（x-mpay-* 请求头）；验签通过后按 outTradeNo 幂等发卡。
   if (p === '/pay/notify') {
-    const payId = String(url.searchParams.get('payId') || '').trim();
-    const param = String(url.searchParams.get('param') || '').trim();
-    const type = String(url.searchParams.get('type') || '').trim();
-    const price = String(url.searchParams.get('price') || '').trim();
-    const reallyPrice = String(url.searchParams.get('reallyPrice') || '').trim();
-    const sign = String(url.searchParams.get('sign') || '').trim();
-    if (!payId || !sign) { writeBody(res, 400, {}, Buffer.from('fail')); return; }
-    const key = ENV.PAY_KEY || '';
-    const expectSign = crypto.createHash('md5').update(`${payId}${param}${type}${price}${reallyPrice}${key}`).digest('hex');
-    if (expectSign !== sign) { writeBody(res, 400, {}, Buffer.from('fail')); return; }
-    const order = await STORES.adminStore.getPayOrderByPayId(payId);
-    if (!order) { writeBody(res, 404, {}, Buffer.from('fail')); return; }
-    if (order.state === 'paid') { writeBody(res, 200, {}, Buffer.from('success')); return; }
-    const days = order.days || 30;
-    const accountId = order.account_id || null;
-    let created = false;
-    let cardCode = genCardCode();
-    for (let i = 0; i < 5 && !created; i += 1) {
-      created = await STORES.adminStore.createCard(cardCode, days, accountId, `pay:${payId}`);
-      if (!created) cardCode = genCardCode();
-    }
-    if (!created) { writeBody(res, 500, {}, Buffer.from('fail')); return; }
-    await STORES.adminStore.markPayOrderPaid(payId, reallyPrice || price, order.order_id || '', cardCode, accountId, days);
+    if (req.method !== 'POST') { writeBody(res, 405, {}, Buffer.from('fail')); return; }
+    if (!payMerchantSecret) { writeBody(res, 500, {}, Buffer.from('fail')); return; }
+    let rawBody = '';
+    try { rawBody = await readBodyText(req, 64 * 1024); } catch { writeBody(res, 400, {}, Buffer.from('fail')); return; }
+    const timestamp = String(req.headers['x-mpay-timestamp'] || '').trim();
+    const nonce = String(req.headers['x-mpay-nonce'] || '').trim();
+    const signature = String(req.headers['x-mpay-signature'] || '').trim();
+    if (!timestamp || !nonce || !signature) { writeBody(res, 400, {}, Buffer.from('fail')); return; }
+    const expectSign = mpayHmacHex(
+      payMerchantSecret,
+      mpayCanonical('POST', url.pathname, url.searchParams, timestamp, nonce, mpaySha256Hex(rawBody)),
+    );
+    if (expectSign !== signature) { writeBody(res, 401, {}, Buffer.from('fail')); return; }
+    let payload = null;
+    try { payload = JSON.parse(rawBody); } catch { payload = null; }
+    if (!payload) { writeBody(res, 400, {}, Buffer.from('fail')); return; }
+    // 非支付成功事件直接应答，避免上游无谓重试。
+    if (String(payload.event || '') !== 'order.paid') { writeBody(res, 200, {}, Buffer.from('success')); return; }
+    const payId = String(payload.outTradeNo || '').trim();
+    const orderId = String(payload.orderNo || '').trim();
+    const reallyPrice = String(payload.reallyAmount == null ? (payload.amount == null ? '' : payload.amount) : payload.reallyAmount).trim();
+    if (!payId) { writeBody(res, 400, {}, Buffer.from('fail')); return; }
+    try {
+      const order = await STORES.adminStore.getPayOrderByPayId(payId);
+      if (!order) { writeBody(res, 404, {}, Buffer.from('fail')); return; }
+      if (order.state === 'paid') { writeBody(res, 200, {}, Buffer.from('success')); return; }
+      const days = order.days === null || order.days === undefined ? 30 : Number(order.days);
+      const accountId = order.account_id || null;
+      let created = false;
+      let cardCode = genCardCode();
+      for (let i = 0; i < 5 && !created; i += 1) {
+        created = await STORES.adminStore.createCard(cardCode, days, accountId, `pay:${payId}`);
+        if (!created) cardCode = genCardCode();
+      }
+      if (!created) { writeBody(res, 500, {}, Buffer.from('fail')); return; }
+      await STORES.adminStore.markPayOrderPaid(payId, reallyPrice || order.price, orderId || order.order_id || '', cardCode, accountId, days);
+    } catch { writeBody(res, 500, {}, Buffer.from('fail')); return; }
     writeBody(res, 200, {}, Buffer.from('success'));
     return;
   }

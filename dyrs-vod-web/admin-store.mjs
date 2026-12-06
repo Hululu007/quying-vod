@@ -38,6 +38,13 @@ function str(value, max = 500) {
   return String(value == null ? '' : value).trim().slice(0, max);
 }
 
+// days === 0 表示永久，必须保留 0；仅缺省/非法值回落到 30 天。
+function normDays(value, fallback = 30) {
+  if (value === null || value === undefined || value === '') return fallback;
+  const n = Math.trunc(Number(value));
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
 function randomCode(prefix = 'QY') {
   const seg = () => Array.from({ length: 4 }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('');
   return `${prefix}-${seg()}-${seg()}-${seg()}`;
@@ -539,7 +546,7 @@ export class AdminStore {
     const nowMs = now();
     const insert = this.db.prepare('INSERT INTO card_keys (code, days, status, note, account_id, created_at) VALUES (?, ?, ?, ?, ?, ?)');
     try {
-      insert.run(str(code, 40).toUpperCase(), Math.max(0, Math.trunc(Number(days) || 30)), 'unused', str(note, 200), accountId ? Number(accountId) : null, nowMs);
+      insert.run(str(code, 40).toUpperCase(), normDays(days), 'unused', str(note, 200), accountId ? Number(accountId) : null, nowMs);
       return true;
     } catch {
       return false;
@@ -548,16 +555,16 @@ export class AdminStore {
 
   // ---------------- Pay orders ----------------
 
-  createPayOrder({ payId, type, price, param, notifyUrl, returnUrl, accountId, days }) {
+  createPayOrder({ payId, orderId, type, price, param, notifyUrl, returnUrl, accountId, days }) {
     const nowMs = now();
     const stmt = this.db.prepare(
       `INSERT INTO pay_orders (pay_id, order_id, type, price, really_price, param, notify_url, return_url, state, sign, card_code, account_id, days, created_at, updated_at)
-       VALUES (?, NULL, ?, ?, '', ?, ?, ?, 'unpaid', '', NULL, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, '', ?, ?, ?, 'unpaid', '', NULL, ?, ?, ?, ?)`,
     );
     const info = stmt.run(
-      str(payId, 64), Number(type) || 1, str(price, 32), str(param, 2000),
+      str(payId, 64), orderId ? str(orderId, 64) : null, Number(type) || 1, str(price, 32), str(param, 2000),
       str(notifyUrl, 500), str(returnUrl, 500),
-      accountId ? Number(accountId) : null, Math.max(0, Math.trunc(Number(days) || 30)), nowMs, nowMs,
+      accountId ? Number(accountId) : null, normDays(days), nowMs, nowMs,
     );
     return { id: info.lastInsertRowid };
   }
@@ -580,7 +587,7 @@ export class AdminStore {
         `UPDATE pay_orders SET state='paid', really_price=?, order_id=COALESCE(?, order_id), card_code=?, account_id=COALESCE(?, account_id), days=?, updated_at=? WHERE pay_id=?`,
       ).run(
         str(reallyPrice, 32), str(orderId, 64), str(cardCode, 64),
-        accountId ? Number(accountId) : null, Math.max(0, Math.trunc(Number(days) || 30)), nowMs, str(payId, 64),
+        accountId ? Number(accountId) : null, normDays(days), nowMs, str(payId, 64),
       );
       return row;
     });

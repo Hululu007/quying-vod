@@ -36,6 +36,13 @@ const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function text(value) { return String(value == null ? '' : value); }
 function str(value, max = 500) { return String(value == null ? '' : value).trim().slice(0, max); }
+
+// days === 0 表示永久，必须保留 0；仅缺省/非法值回落到 30 天。
+function normDays(value, fallback = 30) {
+  if (value === null || value === undefined || value === '') return fallback;
+  const n = Math.trunc(Number(value));
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
 function nameKey(value) {
   return text(value).normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 }
@@ -1324,13 +1331,13 @@ export class PgAdminStore {
 
   // ---------------- Pay orders ----------------
 
-  async createPayOrder({ payId, type, price, param, notifyUrl, returnUrl, accountId, days }) {
+  async createPayOrder({ payId, orderId, type, price, param, notifyUrl, returnUrl, accountId, days }) {
     const nowMs = now();
     const result = await this.pool.query(
       `INSERT INTO pay_orders (pay_id, order_id, type, price, really_price, param, notify_url, return_url, state, sign, card_code, account_id, days, created_at, updated_at)
-       VALUES ($1, NULL, $2, $3, '', $4, $5, $6, 'unpaid', '', NULL, $7, $8, $9, $9)
+       VALUES ($1, $2, $3, $4, '', $5, $6, $7, 'unpaid', '', NULL, $8, $9, $10, $10)
        RETURNING id`,
-      [str(payId, 64), Number(type) || 1, str(price, 32), str(param, 2000), str(notifyUrl, 500), str(returnUrl, 500), accountId ? Number(accountId) : null, Math.max(0, Math.trunc(Number(days) || 30)), nowMs],
+      [str(payId, 64), orderId ? str(orderId, 64) : null, Number(type) || 1, str(price, 32), str(param, 2000), str(notifyUrl, 500), str(returnUrl, 500), accountId ? Number(accountId) : null, normDays(days), nowMs],
     );
     return result.rows[0];
   }
@@ -1356,7 +1363,7 @@ export class PgAdminStore {
       if (row.state === 'paid') return row; // 幂等：已支付则不重复处理
       await client.query(
         `UPDATE pay_orders SET state='paid', really_price=$2, order_id=COALESCE($3, order_id), card_code=$4, account_id=COALESCE($5, account_id), days=$6, updated_at=$7 WHERE pay_id=$1`,
-        [str(payId, 64), str(reallyPrice, 32), str(orderId, 64), str(cardCode, 64), accountId ? Number(accountId) : null, Math.max(0, Math.trunc(Number(days) || 30)), nowMs],
+        [str(payId, 64), str(reallyPrice, 32), str(orderId, 64), str(cardCode, 64), accountId ? Number(accountId) : null, normDays(days), nowMs],
       );
       await client.query('COMMIT');
       return row;
@@ -1373,7 +1380,7 @@ export class PgAdminStore {
     try {
       await this.pool.query(
         'INSERT INTO card_keys (code, days, status, note, account_id, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (code) DO NOTHING',
-        [str(code, 40).toUpperCase(), Math.max(0, Math.trunc(Number(days) || 30)), 'unused', str(note, 200), accountId ? Number(accountId) : null, nowMs],
+        [str(code, 40).toUpperCase(), normDays(days), 'unused', str(note, 200), accountId ? Number(accountId) : null, nowMs],
       );
       return true;
     } catch {

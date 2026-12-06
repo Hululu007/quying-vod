@@ -153,6 +153,82 @@ export function httpGetText(target, opts = {}) {
   return isWorkers ? workersGetText(target, opts) : nodeGetText(target, opts);
 }
 
+// ---- POST JSON：mpay v1.3.0 商户接口需要 POST + HMAC 请求头 ----
+function nodePostJson(target, opts = {}) {
+  return new Promise((resolveRequest) => {
+    let settled = false;
+    let totalTimer = null;
+    const resolve = (value) => {
+      if (settled) return;
+      settled = true;
+      if (totalTimer) clearTimeout(totalTimer);
+      resolveRequest(value);
+    };
+    let parsed;
+    try { parsed = new URL(target); } catch { resolve({ status: 0, error: 'invalid url' }); return; }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      resolve({ status: 0, error: 'invalid protocol' });
+      return;
+    }
+    const remaining = timeoutOf(opts);
+    if (remaining <= 0) { resolve({ status: 0, error: 'upstream timeout' }); return; }
+
+    const payload = opts.body == null ? '' : String(opts.body);
+    const headers = { ...(opts.headers || {}) };
+    const hasLength = Object.keys(headers).some((k) => k.toLowerCase() === 'content-length');
+    if (!hasLength) headers['content-length'] = Buffer.byteLength(payload);
+
+    nodeLib(parsed.protocol).then((lib) => {
+      const req = lib.request(parsed, { method: 'POST', headers, family: 4 }, (resp) => {
+        const status = resp.statusCode || 0;
+        const chunks = [];
+        resp.on('data', (c) => chunks.push(c));
+        resp.on('end', () => resolve({ status, headers: resp.headers || {}, body: Buffer.concat(chunks) }));
+        resp.on('error', (e) => resolve({ status: 0, error: String((e && e.message) || e) }));
+      });
+      req.on('error', (e) => resolve({ status: 0, error: String((e && e.message) || e) }));
+      totalTimer = setTimeout(() => req.destroy(new Error('upstream timeout')), remaining);
+      if (typeof totalTimer.unref === 'function') totalTimer.unref();
+      req.setTimeout(Math.min(opts.timeout || DEFAULT_TIMEOUT_MS, remaining), () => req.destroy(new Error('upstream timeout')));
+      if (payload) req.write(payload);
+      req.end();
+    }).catch((error) => resolve({ status: 0, error: String((error && error.message) || error) }));
+  });
+}
+
+async function workersPostJson(target, opts = {}) {
+  let parsed;
+  try { parsed = new URL(target); } catch { return { status: 0, error: 'invalid url' }; }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { status: 0, error: 'invalid protocol' };
+  }
+  const remaining = timeoutOf(opts);
+  if (remaining <= 0) return { status: 0, error: 'upstream timeout' };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('upstream timeout')), remaining);
+  try {
+    const response = await fetch(parsed.toString(), {
+      method: 'POST',
+      headers: workersHeaders(opts.headers),
+      body: opts.body == null ? '' : String(opts.body),
+      signal: controller.signal,
+    });
+    const headers = {};
+    response.headers.forEach((value, key) => { headers[key] = value; });
+    const body = Buffer.from(await response.arrayBuffer());
+    return { status: response.status, headers, body };
+  } catch (error) {
+    return { status: 0, error: String((error && error.message) || error) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function httpPostJson(target, opts = {}) {
+  return isWorkers ? workersPostJson(target, opts) : nodePostJson(target, opts);
+}
+
 // 读取 Workers Static Assets。Node 模式返回 null，由调用方走文件系统。
 export async function readAssetText(pathname) {
   if (!isWorkers || !ENV.ASSETS) return null;

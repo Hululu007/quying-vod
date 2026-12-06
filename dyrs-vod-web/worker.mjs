@@ -10,6 +10,7 @@ const DYNAMIC_EXACT = new Set([
   '/live.m3u', '/live-mini.m3u', '/live-proxy.m3u8', '/live-seg',
   '/vod', '/vod-pl', '/vod-seg', '/vod-key',
   '/api.php/provide/vod',
+  '/pay/notify',
   '/.well-known/acp.json', '/.well-known/api-catalog',
   '/.well-known/mcp/server-card.json', '/.well-known/agent-skills/index.json',
   '/.well-known/oauth-authorization-server', '/.well-known/jwks.json',
