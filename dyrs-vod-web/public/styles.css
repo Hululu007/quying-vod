@@ -987,6 +987,19 @@ table.docs tr.docs-group td { background: var(--bg-soft); color: var(--text-dim)
 }
 .acct-row { display: flex; align-items: center; gap: 10px; }
 .acct-row .btn { flex: none; }
+/* 授权码空状态：醒目提示，避免深色卡片上看起来一片空白 */
+.acct-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px 14px;
+  border-radius: 10px;
+  border: 1px dashed rgba(201, 163, 92, 0.35);
+  background: rgba(201, 163, 92, 0.06);
+  text-align: center;
+}
+.acct-empty-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--accent); letter-spacing: 0.04em; }
+.acct-empty-desc { margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--text-dim); }
 /* 续期表单 */
 .acct-renew-row { display: flex; gap: 10px; }
 .acct-renew-row input {
