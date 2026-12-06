@@ -3999,6 +3999,12 @@ async function handleRequest(req, res) {
         if (!created) cardCode = genCardCode();
       }
       if (!created) { writeBody(res, 500, {}, Buffer.from('fail')); return; }
+      // 核销刚生成的卡密并顺延账号到期时间，让会员真正生效；账号停用等异常时
+      // 保留卡密（已绑定账号）供后台处理，订单仍记为已支付。
+      if (accountId) {
+        try { await STORES.adminStore.renewAccount(accountId, cardCode); }
+        catch (error) { console.warn(`[quying] pay activate failed for ${payId}: ${String((error && error.message) || error)}`); }
+      }
       await STORES.adminStore.markPayOrderPaid(payId, reallyPrice || order.price, orderId || order.order_id || '', cardCode, accountId, days);
     } catch { writeBody(res, 500, {}, Buffer.from('fail')); return; }
     writeBody(res, 200, {}, Buffer.from('success'));

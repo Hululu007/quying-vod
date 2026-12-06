@@ -14,6 +14,8 @@ const ADMIN_METHODS = [
   'addAccountCard', 'updateAccountCard', 'accountCards',
   'resendEmailVerification', 'findPendingByEmail', 'verifyEmailByToken', 'verifyEmailByCode',
   '_legacyCardValid',
+  'createCard', 'createPayOrder', 'getPayOrderByPayId', 'getPayOrderByOrderId',
+  'getLatestPayOrder', 'markPayOrderPaid',
   'listManualVods', 'saveManualVod', 'deleteManualVod',
 ];
 
