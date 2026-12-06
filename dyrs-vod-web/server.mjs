@@ -3846,7 +3846,7 @@ async function handleRequest(req, res) {
 
   // 按价格换算卡密天数。可通过 PAY_PRICE_DAYS 覆盖，如 "10:30,50:180,100:365"。
   function resolvePayDays(price) {
-    const map = { '10': 30, '20': 60, '50': 180, '100': 365, '198': 730, '298': 1095 };
+    const map = { '4.9': 30, '9.9': 90, '29': 365, '109': 0 };
     const key = String(price || '').trim();
     if (map[key]) return Number(map[key]);
     for (const item of String(ENV.PAY_PRICE_DAYS || '').split(',')) {
