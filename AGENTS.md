@@ -125,6 +125,13 @@
 4. **线上 Worker 侧（已配 Hyperdrive）**  
    绑定 `HYPERDRIVE`，连接串装在 Hyperdrive 配置里，Worker 自动读取，**无需手动维护**；只有兜底 secret `DATABASE_URL` 时才需要 `wrangler secret put DATABASE_URL` 更新。
 
+### 扣子平台数据库导入
+- 通过 `exec_sql` 工具（PostgreSQL，develop 环境）导入 Neon 导出 CSV 数据
+- 时间戳列必须用 `BIGINT`（毫秒级时间戳如 `1796459467635` 超过 `INTEGER` 上限 2,147,483,647，用 `INTEGER` 会导致 INSERT 静默失败）
+- 表名映射：`auth_tokens`→`account_tokens`、`site_ads`→`ads`、`device_keys`→`card_devices`、`site_settings`→`settings`
+- 8 张业务表（accounts/account_tokens/card_keys/card_devices/ads/settings/admin_sessions/pay_orders）已成功导入
+- `live_snapshots`（3.2MB JSON，11516 频道）因单条 SQL 大小限制无法通过 `exec_sql` 导入，需通过 Neon 控制台 SQL Editor 或 Node pg 脚本导入
+
 ## 用户偏好与长期约束
 - 源站停运、访问拦截、非 JSON、关键结构缺失一律视为故障并切换，绝不把错误响应伪造成成功数据
 - 播放地址取自采集接口返回的直链 m3u8，不解析或执行上游页面 JavaScript
