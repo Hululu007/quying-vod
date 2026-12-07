@@ -1227,7 +1227,11 @@ function accountCenterCards() {
     clear(modalCard);
     // 打开面板时拉一次最新数据，保证授权码与到期时间是最新的
     try {
-      const me = await api('/api/auth/me');
+      // 直连 fetch 绕开 api() 的同 URL 去重：支付成功后刷新可能有并发的旧 Promise，
+      // 命中去重会把刚续期后的卡密覆盖回旧数据。
+      const res = await fetch('/api/auth/me', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const me = await res.json();
       auth = { ...me.account, cards: me.cards || [], token: auth.token || me.token };
     } catch (error) { flash(error.message || '账号信息加载失败，显示的是缓存数据', 'warn'); }
     const statusText = auth.status === 'active' ? '正常' : '已停用';
@@ -2594,6 +2598,7 @@ function accountCenterCards() {
   // ---- router ----
   function setView(v) {
     if (state.view === 'live' && v !== 'live') stopLivePlayback();
+    if (state.view === 'pay' && v !== 'pay') stopPayPolling(); // 离开购买页即停轮询，避免 90 秒空转与过期 flash
     state.view = v;
     document.querySelectorAll('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.view === v));
     if (v === 'home') renderHome();

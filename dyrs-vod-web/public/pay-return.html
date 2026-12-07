@@ -75,7 +75,11 @@
     (() => {
       'use strict';
       const params = new URLSearchParams(location.search);
-      const qs = params.get('orderId') || params.get('orderNo') || params.get('outTradeNo') || params.get('payId');
+      // mpay 回跳参数名不固定：orderNo/outTradeNo 可能是订单号也可能是我方 payId，
+      // 按参数名区分查询字段，避免把 payId 当 orderId 查导致 404 被当成「还在路上」。
+      const orderId = params.get('orderId') || params.get('orderNo') || '';
+      const payId = params.get('payId') || params.get('outTradeNo') || '';
+      const qs = orderId ? `orderId=${encodeURIComponent(orderId)}` : (payId ? `payId=${encodeURIComponent(payId)}` : 'latest=1');
       const statusText = document.getElementById('statusText');
       const body = document.getElementById('body');
       document.getElementById('goHome').addEventListener('click', () => { location.href = '/'; });
@@ -86,7 +90,7 @@
 
       async function poll() {
         try {
-          const res = await fetch(`/api/pay/status${qs ? `?orderId=${encodeURIComponent(qs)}` : '?latest=1'}`, {
+          const res = await fetch(`/api/pay/status?${qs}`, {
             credentials: 'same-origin', headers: { Accept: 'application/json' },
           });
           if (res.status === 401) throw new Error('请先登录');
