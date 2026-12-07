@@ -103,6 +103,27 @@
 - 数据库：Neon Postgres（`quying-db`），Worker 通过 Hyperdrive 绑定 `HYPERDRIVE` 访问
 - Worker 入口为 `server.mjs` 的默认导出 `requestHandler`，静态资源由 `wrangler.jsonc` 的 `assets.directory`（`public/`）提供
 
+### 数据库连接方式（四种场景）
+1. **本地连线上 Neon（开发/调试推荐）**  
+   Neon 控制台 → 项目 `quying-db` → Connection Details 复制连接串（Pooler，`ep-xxx-pooler.<region>.aws.neon.tech`）：
+   ```bash
+   cd dyrs-vod-web
+   $env:DATABASE_URL = "postgres://<user>:<pass>@ep-xxx-pooler.<region>.aws.neon.tech/quying-db?sslmode=require"
+   npm start
+   ```
+   启动日志出现 `[quying] using external PostgreSQL for persistence` 即连上。临时用只设当前窗口变量；长期用写进 `.env.local`（已在 `.gitignore`，不泄露）。
+
+2. **数据库客户端（DBeaver / Navicat / psql）**  
+   - Host：`ep-xxx-pooler.<region>.aws.neon.tech`（连接池，推荐）  
+   - Port：`5432`，Database：`quying-db`，SSL：`require`，User/Password 同上  
+   - 直连（不用 pooler）时 Host 去掉 `-pooler` 后缀
+
+3. **Neon 控制台 SQL Editor（最快、零配置）**  
+   Neon 控制台 → `quying-db` → Databases → Tables，网页直接跑 SQL；查 `pay_orders`、`card_keys`、`accounts` 明细最方便。
+
+4. **线上 Worker 侧（已配 Hyperdrive）**  
+   绑定 `HYPERDRIVE`，连接串装在 Hyperdrive 配置里，Worker 自动读取，**无需手动维护**；只有兜底 secret `DATABASE_URL` 时才需要 `wrangler secret put DATABASE_URL` 更新。
+
 ## 用户偏好与长期约束
 - 源站停运、访问拦截、非 JSON、关键结构缺失一律视为故障并切换，绝不把错误响应伪造成成功数据
 - 播放地址取自采集接口返回的直链 m3u8，不解析或执行上游页面 JavaScript
