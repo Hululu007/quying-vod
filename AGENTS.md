@@ -19,6 +19,7 @@
 - `dyrs-vod-web/wrangler.jsonc`：Cloudflare Worker 入口与绑定（Static Assets、Hyperdrive、KV、Cron）
 - `dyrs-vod-web/build.sh`：构建到 `dist/`；`dyrs-vod-web/run.sh`：启动脚本（支持 `-p`，默认 `PORT=8000`）
 - 根 `.coze` / `dyrs-vod-web/.coze`：Coze 平台入口（`project_type = "backend"`，不可预览、无 `[dev]`；`[subprojects].path = ["dyrs-vod-web"]` 层入子项目，部署经 `dyrs-vod-web/build.sh` → `dist/run.sh -p 5000`，保留原 `sub_id = e6f311f5`）；正式生产部署仍走 Cloudflare Workers
+- `dyrs-vod-web/tools/import-neon-csv.mjs`：Neon 导出 CSV 全量备份导入本地 SQLite（按列名特征识别表，映射 auth_tokens→account_tokens、site_ads→ads、device_keys→card_devices、site_settings→settings；email_key/数值外键空串转 NULL；幂等可重跑）
 
 ## 关键入口
 - `/api/vod/list`、`/api/vod/search`、`/api/vod/detail`（别名 `/api.php/provide/vod`、`/vod`、`/`）：`ac=list|detail`、`t` 一级分类 1–5 或二级 MacCMS type_id（21/24/31/46…）、`year`、`wd`、`ids`；默认每页 40 条
