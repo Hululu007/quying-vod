@@ -13,5 +13,15 @@ cp -R tools dist/tools
 cp run.sh dist/run.sh
 chmod 755 dist/run.sh
 
+# npm 容错配置：避免 "Exit handler never called" 等偶发故障
 export NPM_CONFIG_REGISTRY='https://registry.npmjs.org/'
-npm ci --omit=dev --prefix dist --registry='https://registry.npmjs.org/'
+export NPM_CONFIG_FETCH_RETRIES=3
+export NPM_CONFIG_FETCH_RETRY_FACTOR=2
+export NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=10000
+export NPM_CONFIG_PREFER_OFFLINE=true
+export NPM_CONFIG_AUDIT=false
+export NPM_CONFIG_FUND=false
+
+# 优先用 npm ci（可复现），失败回退 npm install
+npm ci --omit=dev --prefix dist --registry='https://registry.npmjs.org/' \
+  || npm install --omit=dev --prefix dist --registry='https://registry.npmjs.org/' --prefer-offline
