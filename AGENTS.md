@@ -18,7 +18,7 @@
 - `dyrs-vod-web/public/`：前端静态页（`index.html`、`app.js`、`styles.css`、`admin.html`、`admin.js`、`admin.css`、`favicon.svg`、自托管的播放器 `hls.min.js`）
 - `dyrs-vod-web/wrangler.jsonc`：Cloudflare Worker 入口与绑定（Static Assets、Hyperdrive、KV、Cron）
 - `dyrs-vod-web/build.sh`：构建到 `dist/`；`dyrs-vod-web/run.sh`：启动脚本（支持 `-p`，默认 `PORT=8000`）
-- `.coze`：旧平台入口，仅作参考；正式部署走 Cloudflare Workers
+- 根 `.coze` / `dyrs-vod-web/.coze`：Coze 平台入口（`project_type = "backend"`，不可预览、无 `[dev]`；`[subprojects].path = ["dyrs-vod-web"]` 层入子项目，部署经 `dyrs-vod-web/build.sh` → `dist/run.sh -p 5000`，保留原 `sub_id = e6f311f5`）；正式生产部署仍走 Cloudflare Workers
 
 ## 关键入口
 - `/api/vod/list`、`/api/vod/search`、`/api/vod/detail`（别名 `/api.php/provide/vod`、`/vod`、`/`）：`ac=list|detail`、`t` 一级分类 1–5 或二级 MacCMS type_id（21/24/31/46…）、`year`、`wd`、`ids`；默认每页 40 条

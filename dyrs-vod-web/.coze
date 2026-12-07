@@ -1,0 +1,8 @@
+[project]
+sub_id = "e6f311f5"
+name = "dyrs-vod-web"
+requires = ["nodejs-24"]
+project_type = "backend"
+
+[preview]
+preview_enable = "disabled"
