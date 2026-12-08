@@ -1,8 +1,16 @@
 [project]
 sub_id = "e6f311f5"
 name = "dyrs-vod-web"
+version = "0.1.9"
 requires = ["nodejs-24"]
-project_type = "backend"
+project_type = "web"
 
 [preview]
-preview_enable = "disabled"
+preview_enable = "enabled"
+
+[dev]
+build = ["bash", "build.sh"]
+run = ["bash", "run.sh", "-p", "5000"]
+
+[subprojects]
+path = ["."]

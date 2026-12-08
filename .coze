@@ -1,14 +1,16 @@
-# Coze 平台入口（backend 服务，不可预览）；正式生产部署走 Cloudflare Workers（见 AGENTS.md）
 [project]
 sub_id = "e6f311f5"
-name = "dyrs-vod"
-requires = ["nodejs-24"]
-project_type = "backend"
+name = "dyrs-vod-web"
 version = "0.1.9"
-entrypoint = "dyrs-vod-web/server.mjs"
+requires = ["nodejs-24"]
+project_type = "web"
 
 [preview]
-preview_enable = "disabled"
+preview_enable = "enabled"
+
+[dev]
+build = ["bash", "dyrs-vod-web/build.sh"]
+run = ["bash", "dyrs-vod-web/run-preview.sh"]
 
 [deploy]
 build = ["bash", "dyrs-vod-web/build.sh"]
