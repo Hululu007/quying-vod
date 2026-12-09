@@ -10,7 +10,7 @@ preview_enable = "enabled"
 
 [dev]
 build = ["bash", "build.sh"]
-run = ["bash", "run.sh", "-p", "5000"]
+run = ["bash", "run-preview.sh"]
 
 [subprojects]
 path = ["."]

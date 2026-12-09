@@ -139,3 +139,9 @@
 - 保留 `v.fengbao14.com` 广告分片过滤（`/video/adjump/`），其他域名维持 302
 - 存储层只保存目录、详情和剧集元数据，不保存上游播放页或短期 m3u8；`detailForPlay` 必须实时采集
 - 只维护 PostgreSQL 与本地 SQLite 两种存储实现，不再新增其他数据库后端
+
+## 预览环境修复记录（2026-12-09）
+- 问题：平台注入的 `PGHOST`/`PGUSER`/`PGDATABASE`/`PGPASSWORD`/`PGDATABASE_URL` 等环境变量导致 `db-layer.mjs` 的 `postgresConfigured()` 返回 true，尝试加载 `pg-store.mjs`，但 `pg` 模块在预览环境不可用，报错 "Cannot find package 'pg'"
+- 解决：修改 `run-preview.sh` 使用 `env -i` 完全清空环境变量，仅显式传入必要变量（`HOME`、`PATH`、`VOD_DB_PATH`、`PORT`、`REQUIRE_CARD`、`NODE_ENV`），强制回退到 SQLite
+- 验证：健康检查返回 `store:"sqlite"`，管理员登录、片库列表、TVBox 配置、前台页面、后台页面、同源校验、站点设置、广告接口均正常
+- 管理员密码：`GSA3829YnfxEJ.w`（已在数据库中设置）
