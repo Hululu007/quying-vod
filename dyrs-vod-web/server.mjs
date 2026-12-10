@@ -3856,6 +3856,7 @@ async function handleRequest(req, res) {
 
   // 按价格换算卡密天数。可通过 PAY_PRICE_DAYS 覆盖，如 "10:30,50:180,100:365"。
   // days === 0 表示永久；注意 0 是合法值，不能用真值判断。
+  // 价格不在表内时返回 null，由调用方拒绝下单——不能给任意金额兜底 30 天。
   function resolvePayDays(price) {
     const map = { '0.01': 1, '4.9': 30, '9.9': 90, '29': 365, '109': 0 };
     const n = Number(price);
@@ -3866,7 +3867,7 @@ async function handleRequest(req, res) {
       if (!p) continue;
       if (p === key || (Number.isFinite(n) && Number(p) === n)) return Number(d) || 0;
     }
-    return 30;
+    return null;
   }
 
   const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -3909,6 +3910,9 @@ async function handleRequest(req, res) {
     const price = String(body.price || '').trim();
     const param = String(body.param || '').trim();
     if (!payId || !price) { sendJson(res, 400, { ok: false, error: 'payId and price are required' }); return; }
+    // 先换算天数：未知价格直接拒绝，避免已经向网关建单才发现金额换不到天数。
+    const days = resolvePayDays(price);
+    if (days === null) { sendJson(res, 400, { ok: false, error: '价格不在套餐列表中' }); return; }
     if (!payMerchantKey || !payMerchantSecret) {
       sendJson(res, 500, { ok: false, error: '支付配置缺失（PAY_KEY / PAY_SECRET）' });
       return;
@@ -3954,7 +3958,6 @@ async function handleRequest(req, res) {
     } catch { sendJson(res, 502, { ok: false, error: '支付下单失败' }); return; }
     if (!payUrl || !orderId) { sendJson(res, 502, { ok: false, error: '支付下单失败' }); return; }
     try {
-      const days = resolvePayDays(price);
       await STORES.adminStore.createPayOrder({ payId, orderId, type, price, param, notifyUrl, returnUrl, accountId: account.id, days });
     } catch { sendJson(res, 500, { ok: false, error: '订单入库失败' }); return; }
     sendJson(res, 200, { ok: true, data: { payUrl, orderId, qrUrl } });
