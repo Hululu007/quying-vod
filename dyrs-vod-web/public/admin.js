@@ -34,8 +34,9 @@
       else if (value != null && value !== false) node.setAttribute(key, value);
     }
     (Array.isArray(children) ? children : [children]).forEach((child) => {
-      if (child == null || child === false) return;
-      node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+      if (child == null || child === false || child === true) return;
+      // 非节点值一律转文本节点：直接 appendChild(数字) 会抛 TypeError，整块渲染中断。
+      node.appendChild(child instanceof Node ? child : document.createTextNode(String(child)));
     });
     return node;
   }
@@ -1134,8 +1135,8 @@ async function renderAccountsTable(host) {
         const res = await api('/api/admin/live/sources', { method: 'POST', body: payload });
         resultEl.classList.remove('hidden');
         resultEl.innerHTML = `
-          <p><strong>导入成功</strong> · 可达 ${res.aliveCount}/${res.totalEntries} 条（未验证 ${res.untestedCount || 0} 条已保留）</p>
-          <p class="desc">死链（${res.deadCount}）已剔除；新源将在下次打开直播页时生效。</p>
+          <p><strong>导入成功</strong> · 可达 ${escapeHtml(String(res.aliveCount))}/${escapeHtml(String(res.totalEntries))} 条（未验证 ${escapeHtml(String(res.untestedCount || 0))} 条已保留）</p>
+          <p class="desc">死链（${escapeHtml(String(res.deadCount))}）已剔除；新源将在下次打开直播页时生效。</p>
           ${(res.alive || []).slice(0, 5).map((a) => `<code>${escapeHtml(a.name)}</code> — ${escapeHtml(String(a.url).slice(0, 60))}`).join('<br>')}
         `;
         await refreshSources();

@@ -40,15 +40,17 @@ body {
   background-attachment: fixed;
 }
 
-/* 颗粒噪点：固定全屏，overlay 混合，不拦截鼠标事件。 */
+/* 颗粒噪点：固定全屏，不拦截鼠标事件。
+   不用 mix-blend-mode：混合模式会强制浏览器每帧把整屏内容读回再合成，滚动时无法走独立合成层。
+   改为灰度噪点常规叠加，可被浏览器单独合成，视觉差异在深色背景下几乎不可见。 */
 body::before {
   content: "";
   position: fixed;
   inset: 0;
   z-index: 90;
   pointer-events: none;
-  opacity: 0.16;
-  mix-blend-mode: overlay;
+  opacity: 0.05;
+  filter: grayscale(1);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.75' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
@@ -72,8 +74,8 @@ button { font-family: inherit; }
   align-items: center;
   gap: 18px;
   padding: 14px 28px;
-  background: rgba(11, 15, 26, 0.78);
-  backdrop-filter: blur(12px);
+  background: rgba(11, 15, 26, 0.86);
+  backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--border);
 }
 

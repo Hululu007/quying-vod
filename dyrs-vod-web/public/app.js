@@ -75,17 +75,28 @@
     const e = document.createElement(tag);
     for (const k in attrs) {
       if (k === 'class') e.className = attrs[k];
-      else if (k === 'html') e.innerHTML = attrs[k];
       else if (k.startsWith('on') && typeof attrs[k] === 'function') e.addEventListener(k.slice(2), attrs[k]);
       else if (attrs[k] != null && attrs[k] !== false) e.setAttribute(k, attrs[k]);
     }
     (Array.isArray(children) ? children : [children]).forEach((c) => {
-      if (c == null || c === false) return;
-      e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+      if (c == null || c === false || c === true) return;
+      // 非节点值一律转文本节点：直接 appendChild(数字) 会抛 TypeError，整块渲染中断。
+      e.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
     });
     return e;
   }
   const clear = (n) => { while (n.firstChild) n.removeChild(n.firstChild); };
+
+  // 背景图 URL 可能来自上游采集接口或后台配置（不可信），拼进 style 前必须做字符白名单：
+  // CSS 的 url() 即使包在引号里也会解析 \" 转义，闭合后照样能注入额外声明覆盖页面。
+  // 改用无引号形式并把危险字符百分号编码，token 只能终止在真正的 ) 之前，注入内容退化为路径文本。
+  function cssUrl(url) {
+    const s = String(url || '').trim().replace(
+      /[^A-Za-z0-9\-._~:/?#\[\]@!$&*+,;=%]/g,
+      (m) => '%' + m.charCodeAt(0).toString(16).toUpperCase(),
+    );
+    return `url(${s})`;
+  }
 
   // ---- 账号：HttpOnly Cookie 会话 + 登录/注册弹窗 ----
   let auth = null;
@@ -482,7 +493,7 @@
 
     items.forEach((item, i) => {
       const slide = el('div', { class: 'carousel-slide' + (i === 0 ? ' active' : '') });
-      if (item.image) slide.style.backgroundImage = `url("${String(item.image).replace(/"/g, '%22')}")`;
+      if (item.image) slide.style.backgroundImage = cssUrl(item.image);
       slide.appendChild(el('div', { class: 'carousel-shade' }));
       slide.appendChild(el('div', { class: 'carousel-body' }, [
         el('span', { class: 'carousel-tag' }, item.tag || '精选推荐'),
@@ -998,7 +1009,7 @@
     const close = el('button', { class: 'modal-close', onclick: closeModal, 'aria-label': '关闭' }, '×');
     const head = el('div', { class: 'detail-head' });
     const poster = el('div', { class: 'detail-poster' });
-    poster.style.backgroundImage = `url("${d.vod_pic || placeholderPoster(d)}")`;
+    poster.style.backgroundImage = cssUrl(d.vod_pic || placeholderPoster(d));
     const info = el('div', { class: 'detail-info' }, [
       el('h2', {}, d.vod_name || '未命名'),
       el('div', { class: 'detail-meta' }, [
@@ -1026,7 +1037,10 @@
         s.episodes.forEach((ep) => {
           // 网页播放走 /watch.m3u8（服务端改写清单+分片签名），不再 302 暴露上游地址；
           // TVBox / 客户端仍使用 detail 里的 /play.m3u8 直链。
-          const watchUrl = ep.url.startsWith('/play.m3u8') ? ep.url.replace('/play.m3u8', '/watch.m3u8') : ep.url;
+          const rawUrl = String(ep.url || '');
+          // 只放行 http/https 与同源相对路径：javascript:、data: 经 window.open 会被当脚本执行。
+          if (!/^(https?:)?\//i.test(rawUrl)) return;
+          const watchUrl = rawUrl.startsWith('/play.m3u8') ? rawUrl.replace('/play.m3u8', '/watch.m3u8') : rawUrl;
           eps.appendChild(el('span', { class: 'ep', title: watchUrl, onclick: () => window.open(watchUrl, '_blank', 'noopener') }, ep.name));
         });
         grp.appendChild(eps);
@@ -1510,7 +1524,10 @@ function accountCenterCards() {
       liveStatus(`${message}，即将切换线路 ${next + 1}…`);
       liveState.retryTimer = setTimeout(() => {
         liveState.retryTimer = null;
+        // 切线要作废旧线路的在途回调，并重开复探（stopLivePlayback 会清掉复探定时器）。
+        stopLivePlayback();
         loadLiveLine(channel, next);
+        scheduleReprobe(channel, liveState.token);
       }, 800);
     } else {
       liveStatus(`全部线路暂不可用（${message}）。可稍后重试或选择其他频道。`);
@@ -1538,7 +1555,8 @@ function accountCenterCards() {
 
   async function loadLiveLine(channel, index) {
     if (!channel || !channel.lines[index]) return;
-    stopLivePlayback();
+    // 播放代次由调用方自增：这里再自增会让 startLivePlayback 刚捕获的 token 当场过期，
+    // 首播后的剩余线路探测与后台复探都会被判成"已失效"而永不生效。
     const token = liveState.token;
     liveState.current = channel;
     liveState.lineIndex = index;
@@ -1954,7 +1972,7 @@ function accountCenterCards() {
         const allDead = probes.length > 0 && probes.every((p) => p === 'dead');
         liveState.health.set(channel.id, alive ? true : allDead ? false : null);
         // 边探边标，用户能逐步看到失效标记，而不是等整页探完
-        if (request === liveState.request) applyLiveHealthMarks();
+        if (request === liveState.request) scheduleLiveHealthMarks();
       }
     };
     await Promise.all([worker(), worker()]);
@@ -1967,12 +1985,24 @@ function accountCenterCards() {
     return h === true ? 0 : h === false ? 2 : 1;
   }
 
+  // 探活是逐频道异步返回的，每次都全量重排会反复强制整列表回流；合并到一帧内只执行一次。
+  let liveHealthFrame = 0;
+  function scheduleLiveHealthMarks() {
+    if (liveHealthFrame) return;
+    liveHealthFrame = requestAnimationFrame(() => {
+      liveHealthFrame = 0;
+      applyLiveHealthMarks();
+    });
+  }
+
   // 把健康度结果落到列表 DOM：失效加 .dead 和「疑似失效」角标，恢复的移除角标；并按健康度重排。
   function applyLiveHealthMarks() {
+    const listHost = document.getElementById('liveChannelList');
+    if (!listHost) return;
+    const nodes = [...listHost.querySelectorAll('.live-channel[data-id]')];
     let deadCount = 0;
-    document.querySelectorAll('.live-channel[data-id]').forEach((node) => {
-      const alive = liveState.health.get(node.dataset.id);
-      const dead = alive === false;
+    for (const node of nodes) {
+      const dead = liveState.health.get(node.dataset.id) === false;
       if (dead) deadCount += 1;
       node.classList.toggle('dead', dead);
       let badge = node.querySelector('.live-health');
@@ -1984,18 +2014,17 @@ function accountCenterCards() {
       } else if (badge) {
         badge.remove();
       }
-    });
+    }
     // 列表头部同步显示失效数量，方便一眼判断本页质量
     const count = document.getElementById('liveCount');
     if (count && liveState.total) {
       count.textContent = `${liveState.total} 个频道` + (deadCount ? ` · 本页 ${deadCount} 个疑似失效` : '');
     }
     // 探活结果变化后：可用频道浮到前面、失效沉底；同权重保持原顺序，不跳动。
-    const listHost = document.getElementById('liveChannelList');
-    if (listHost) {
-      [...listHost.querySelectorAll('.live-channel[data-id]')]
-        .sort((a, b) => healthRank(a.dataset.id) - healthRank(b.dataset.id))
-        .forEach((n) => listHost.appendChild(n));
+    // 顺序没变就不写 DOM：appendChild 即便位置相同也会先移除再插入，白白触发回流。
+    const sorted = [...nodes].sort((a, b) => healthRank(a.dataset.id) - healthRank(b.dataset.id));
+    if (sorted.some((n, i) => n !== nodes[i])) {
+      for (const n of sorted) listHost.appendChild(n);
     }
   }
 
@@ -2046,7 +2075,11 @@ function accountCenterCards() {
         const secure = /^https:/i.test(line.url);
         lines.appendChild(el('button', {
           class: `live-line checking${secure ? ' secure' : ''}`, 'data-line': index, title: line.url,
-          onclick: () => loadLiveLine(channel, index),
+          onclick: () => {
+            stopLivePlayback();
+            loadLiveLine(channel, index);
+            scheduleReprobe(channel, liveState.token);
+          },
         }, `线路 ${index + 1}${secure ? ' 🔒' : ''} · ${line.source || '直播源'}`));
       });
       applyLineHealthMarks();
@@ -2442,17 +2475,19 @@ function accountCenterCards() {
   }
 
   async function handleBuyPlan(event, plan, channel = 1) {
+    // currentTarget 只在事件分发的同步阶段可读，await 之后再取恒为 null，按钮会既不转圈也无法恢复。
+    const btn = event?.currentTarget || null;
+    const btnLabel = btn ? btn.textContent : '';
+    // 同样必须在任何 await 之前同步弹出空白新标签页：等待 refreshAuth/下单请求会失去用户手势上下文，
+    // 之后再 window.open 会被浏览器拦截为 null，导致原页被整页跳走。
+    const payWin = window.open('', '_blank');
     await refreshAuth();
     if (!auth) {
+      payWin?.close();
       openAuthModal('login');
       return;
     }
-    const btn = event?.currentTarget;
-    const btnLabel = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '生成订单中...'; }
-    // 必须在 await 之前同步弹出空白新标签页：等待下单请求会失去用户手势上下文，
-    // 之后再 window.open 会被浏览器拦截为 null，导致原页被整页跳走。
-    const payWin = window.open('', '_blank');
     try {
       const payId = `pay_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
       const res = await fetch('/api/pay/create', {

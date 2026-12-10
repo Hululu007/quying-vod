@@ -85,7 +85,7 @@
 - `PAY_BASE`：支付系统 Base URL，默认 `https://mpay.loyin.de5.net`。
 - `PAY_NOTIFY_URL`：异步回调地址，默认 `${对外域名}/pay/notify`；支付系统会 GET 该地址，须公网可达，且回调须原样返回文本 `success`。
 - `PAY_RETURN_URL`：支付完成跳转地址，默认 `${对外域名}/pay/return`。
-- `PAY_PRICE_DAYS`：价格到卡密天数映射，如 `10:30,50:180,100:365`；未命中价格默认 30 天。
+- `PAY_PRICE_DAYS`：价格到卡密天数映射，如 `10:30,50:180,100:365`；未命中价格一律拒绝下单（`days=0` 表示永久）。
 
 ## 上游采集节流
 - 每个主机独立排队，同一主机请求间隔不小于 `UPSTREAM_MIN_INTERVAL_MS`，避免并发突发

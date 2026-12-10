@@ -572,18 +572,31 @@ function upstreamFailure(message, { blocked = false } = {}) {
 
 // ---- Live-stream proxy helpers: serve HTTP live sources under our origin so HTTPS pages can play them ----
 function isPrivateHost(hostname) {
-  const h = String(hostname || '').toLowerCase().trim();
+  // URL 对 IPv6 字面量的 hostname 会保留方括号，先剥掉再判定。
+  const h = String(hostname || '').toLowerCase().trim().replace(/^\[|\]$/g, '');
   if (!h) return true;
   if (/^(localhost|0\.0\.0\.0|broadcasthost|ip6-localhost|ip6-loopback|ip6-none|ip6-allnodes|ip6-allrouters)$/.test(h)) return true;
   const ipv4 = h.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
   if (ipv4) {
     const parts = ipv4[1].split('.').map(Number);
     const [a, b] = parts;
-    if (a === 127 || a === 10) return true;
+    if (a === 127 || a === 10 || a === 0) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 169 && b === 254) return true;
-    if (a === 0) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (!h.includes(':')) return false;
+  // IPv6：回环/未指定、链路本地 fe80::/10、唯一本地 fc00::/7 一律视为内网。
+  if (h === '::' || h === '::1') return true;
+  if (/^fe[89ab]/.test(h) || /^f[cd]/.test(h)) return true;
+  // IPv4 映射地址经 URL 归一化后形如 ::ffff:7f00:1，按内嵌 IPv4 判定，避免绕过上面的 IPv4 检查。
+  const mapped = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mapped) {
+    const hi = parseInt(mapped[1], 16);
+    const lo = parseInt(mapped[2], 16);
+    return isPrivateHost(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
   }
   return false;
 }
@@ -3979,7 +3992,11 @@ async function handleRequest(req, res) {
       payMerchantSecret,
       mpayCanonical('POST', url.pathname, url.searchParams, timestamp, nonce, mpaySha256Hex(rawBody)),
     );
-    if (expectSign !== signature) { writeBody(res, 401, {}, Buffer.from('fail')); return; }
+    // 常量时间比较，避免按字节逐位泄露签名；timingSafeEqual 要求等长，先限定为 64 位 hex。
+    const givenSig = signature.toLowerCase();
+    const signatureOk = /^[0-9a-f]{64}$/.test(givenSig)
+      && crypto.timingSafeEqual(Buffer.from(expectSign, 'utf8'), Buffer.from(givenSig, 'utf8'));
+    if (!signatureOk) { writeBody(res, 401, {}, Buffer.from('fail')); return; }
     let payload = null;
     try { payload = JSON.parse(rawBody); } catch { payload = null; }
     if (!payload) { writeBody(res, 400, {}, Buffer.from('fail')); return; }
@@ -4504,7 +4521,8 @@ async function handleRequest(req, res) {
               deadline: Date.now() + LIVE_FETCH_TIMEOUT_MS,
               followRedirects: true,
               // 直播清单经常 302 跳签名 CDN 地址；不跟随的话这类线路一律误判不可播。
-              redirectAllowed: () => true,
+              // 但跳转目标同样要过 liveUrlAllowed：否则白名单源 302 到内网地址就能绕过入口校验打内网。
+              redirectAllowed: (next) => liveUrlAllowed(next.toString()),
             });
             if (r.error || r.status < 200 || r.status >= 300) return { error: r.error || `HTTP ${r.status}` };
             const text = (r.body || Buffer.alloc(0)).toString('utf8');
