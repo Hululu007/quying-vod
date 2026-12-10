@@ -47,6 +47,7 @@
 - 双源播放：详情与 `/play.m3u8` 的分组来自同一个 `playGroupsFor()`——「趣影一线」= 条目自身来源，「趣影二线」= 另一采集源对位的同片线路；两源按片名（忽略大小写与空格）+ 年份对位，对位不到就只有一线。剧集序号 `p` 是跨线路的全局连续序号，详情展示与播放解析必须用同一份分组，否则序号错位
 - 全部失败：浏览器文档导航回 `/?error=playback` 并提示“所有播放源暂不可用”；API、TVBox、`/resolve` 返回 HTTP 502 JSON
 - 海报代理：图床冷缓存时首字节常见 3~10 秒，海报回源单独用 `IMAGE_TIMEOUT_MS`（默认 20000），不复用 5 秒的接口 deadline；回源超时/网络错误时 302 让浏览器直接取图床（图床带 24h 缓存且允许跨域），只有图床明确返回 4xx 才回 404
+- 点播媒体跨源 302：媒体 CDN 会把分片跳到另一个 CDN 域名（厂长 `xgplay*.dibgrt.com` → `*.zhuihuidian.icu`），运行时默认只跟随同源跳转，不放行就整条线 502。`fetchVodPlaylist` 与 `/vod-seg`、`/vod-key` 必须传 `redirectAllowed: (next) => vodUrlAllowed(next.toString())`，与直播路径的 `liveUrlAllowed` 一致——跳转目标仍要过公网校验，避免借重定向打内网
 
 ## 直播播放策略
 - 账号门槛：`/live-proxy.m3u8`、`/live-seg`（网页端直播代理入口）在 `AUTH_PROTECTED_PATHS` 中，与片库同一套 token 校验；网页用 HttpOnly Cookie `qy_auth` 自动带上。TVBox 走 `/live.m3u`（上游直链），不受影响。前端 `startLivePlayback()` 另有登录闸门：未登录直接提示「登录后才可观看直播」并弹登录框，不做线路探测；探活遇到 401 记为 unknown（未授权不是线路故障）

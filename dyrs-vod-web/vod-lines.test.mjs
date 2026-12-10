@@ -57,20 +57,38 @@ const BFZY_ROWS = {
 };
 
 async function startFakes() {
-  const media = http.createServer((req, res) => {
-    if (req.url === '/media/cz.m3u8') {
-      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
-      res.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10.0,\nhttp://127.0.0.1/media/cz-seg.ts\n#EXT-X-ENDLIST\n');
-      return;
-    }
-    if (req.url === '/media/bfzy.m3u8') {
-      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
-      res.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10.0,\nhttp://127.0.0.1/media/bfzy-seg.ts\n#EXT-X-ENDLIST\n');
+  // 分片 CDN 常把请求 302 到另一个 CDN 域名；这里用两个不同端口模拟跨源跳转。
+  const media2 = http.createServer((req, res) => {
+    if (req.url.startsWith('/media/seg')) {
+      res.writeHead(200, { 'Content-Type': 'video/mp2t' });
+      res.end(Buffer.alloc(1024, 7));
       return;
     }
     res.writeHead(404); res.end('not found');
   });
-  const mediaPort = await listen(media);
+  const media2Port = await listen(media2);
+
+  let mediaPort = 0;
+  const media = http.createServer((req, res) => {
+    if (req.url === '/media/cz.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end(`#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10.0,\nhttp://127.0.0.1:${mediaPort}/media/redir-cz.ts\n#EXT-X-ENDLIST\n`);
+      return;
+    }
+    if (req.url === '/media/bfzy.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end(`#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10.0,\nhttp://127.0.0.1:${mediaPort}/media/redir-bfzy.ts\n#EXT-X-ENDLIST\n`);
+      return;
+    }
+    if (req.url.startsWith('/media/redir-')) {
+      const name = req.url.includes('cz') ? 'seg-cz.ts' : 'seg-bfzy.ts';
+      res.writeHead(302, { Location: `http://127.0.0.1:${media2Port}/media/${name}` });
+      res.end();
+      return;
+    }
+    res.writeHead(404); res.end('not found');
+  });
+  mediaPort = await listen(media);
 
   const cz = http.createServer((req, res) => {
     const q = new URL(req.url, 'http://x').searchParams;
@@ -96,7 +114,7 @@ async function startFakes() {
   });
   const bfzyPort = await listen(bfzy);
 
-  return { media, cz, bfzy, mediaPort, czPort, bfzyPort };
+  return { media, media2, cz, bfzy, mediaPort, media2Port, czPort, bfzyPort };
 }
 
 const fakes = await startFakes();
@@ -110,6 +128,7 @@ const port = await listen(app);
 test.after(async () => {
   await close(app);
   await close(fakes.media);
+  await close(fakes.media2);
   await close(fakes.cz);
   await close(fakes.bfzy);
 });
@@ -149,4 +168,17 @@ test('海报回源放宽超时并在失败时回退浏览器直取', () => {
   assert.match(serverSrc, /async function fetchImage\(target\) \{\s*\n\s*return httpGetText\(target, \{\s*\n\s*timeout: IMAGE_TIMEOUT_MS,/);
   assert.match(serverSrc, /res\.writeHead\(302, \{ Location: parsed\.toString\(\), 'Cache-Control': 'public, max-age=60' \}\);/);
   assert.doesNotMatch(serverSrc, /img-debug/);
+});
+
+test('点播分片跟随跨源 302：媒体 CDN 跳到另一域名仍能取到分片', async () => {
+  // 厂长分片 xgplay*.dibgrt.com 会 302 到 *.zhuihuidian.icu：不放行跨源跳转时整条线都是 502。
+  const res = await request(port, '/watch.m3u8?id=cz-100&p=0');
+  assert.equal(res.status, 200);
+  assert.match(res.body, /#EXTM3U/);
+  const seg = res.body.split('\n').find((line) => line.includes('/vod-seg'));
+  assert.ok(seg, '清单里应有改写后的分片链接');
+  const segRes = await request(port, seg.replace(/^https?:\/\/[^/]+/, ''));
+  assert.equal(segRes.status, 200);
+  assert.equal(segRes.headers['content-type'], 'video/mp2t');
+  assert.ok(segRes.body.length > 0);
 });

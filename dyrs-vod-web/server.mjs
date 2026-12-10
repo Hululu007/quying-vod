@@ -466,7 +466,15 @@ async function czCounterpartRow(v) {
   try {
     // ac=detail 搜索本身已带播放地址，能直接用就不再补一次详情请求（少一次超时机会）
     const res = await withTimeout(fetchCzSearch(name, 1, true), 8000);
-    const cand = (res.list || []).find((it) => sameTitleAndYear(v, it));
+    let cand = (res.list || []).find((it) => sameTitleAndYear(v, it));
+    if (!cand) {
+      // 上游搜索对带空格的片名匹配不到同一部片子（两源常只差一个空格），去掉空格再搜一次。
+      const tight = name.replace(/[\s\u3000]+/g, '');
+      if (tight && tight !== name) {
+        const res2 = await withTimeout(fetchCzSearch(tight, 1, true), 8000);
+        cand = (res2.list || []).find((it) => sameTitleAndYear(v, it)) || null;
+      }
+    }
     if (cand) {
       if (playableGroups(cand.vod_play_url).length) {
         row = cand;
@@ -800,6 +808,9 @@ async function fetchVodPlaylist(target, base, secret) {
     timeout: UPSTREAM_TIMEOUT_MS,
     deadline: Date.now() + UPSTREAM_TIMEOUT_MS,
     followRedirects: true,
+    // 媒体 CDN 会 302 到另一个 CDN 域名（厂长分片 xgplay*.dibgrt.com → *.zhuihuidian.icu），
+    // 不跟随就一律 502；但跳转目标仍要过公网校验，避免借重定向打内网。
+    redirectAllowed: (next) => vodUrlAllowed(next.toString()),
   });
   let r = await attempt();
   // 上游 CDN 对 Workers/Serverless 共享出口会偶发限流或抖动，退避后重试一次再判失败。
@@ -4728,6 +4739,7 @@ async function handleRequest(req, res) {
       timeout: 20000,
       deadline: Date.now() + 20000,
       followRedirects: true,
+      redirectAllowed: (next) => vodUrlAllowed(next.toString()),
     });
     if (r.error || r.status < 200 || r.status >= 300) {
       // 部分媒体 CDN 会对同一出口 IP 的高频取流直接 403/429（如 super.ffzy-online*.com）。
