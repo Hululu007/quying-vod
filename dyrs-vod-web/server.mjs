@@ -156,6 +156,8 @@ const AUTH_PROTECTED_PATHS = new Set([
   '/api.php/provide/vod', '/vod',
   '/play.m3u8', '/watch.m3u8', '/resolve',
   '/api/live/groups', '/api/live/channels', '/live.m3u', '/live-mini.m3u',
+  // 网页端直播代理：清单与分片都走本站出口，等同于直播播放入口，必须过账号验证。
+  '/live-proxy.m3u8', '/live-seg',
 ]);
 // Upstream providers cap every page at 20 rows regardless of the limit param.
 const UPSTREAM_PAGE_SIZE = 20;

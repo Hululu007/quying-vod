@@ -1407,6 +1407,8 @@ function accountCenterCards() {
     probeStart: 0, // 本轮线路探测开始时间：超过 12 秒没结果就不再显示「检测中」
     probeTimer: null,
     reprobeTimer: null, // 待确认线路后台周期复探定时器；切频道/停止播放即清除
+    autoSwitchTried: new Set(), // 自动换台已试过的频道 id：一轮试完再从头循环
+    directResults: {}, // lineIndex → 浏览器能否直连上游（探通 CORS 且线路可用）
   };
   // 已出画的线路原地恢复的最大连续次数：推不动超过这个次数才换线。
   const LIVE_RECOVER_MAX = 3;
@@ -1511,7 +1513,7 @@ function accountCenterCards() {
     if (fatalCodec) liveState.probeResults[index] = 'dead';
     else if (liveState.probeResults[index] !== 'alive') liveState.probeResults[index] = 'unknown';
     applyLineHealthMarks();
-    // 优先切到后台探测已验证可用的线路；探测未出结果时按首播排序顺序切下一条。
+    // 优先切到后台探测已验证可用的线路；其次切还没被判死的线路；全部判死则换台。
     const alive = liveState.probeResults || {};
     const order = liveState.lineOrder && liveState.lineOrder.length ? liveState.lineOrder : channel.lines.map((_, i) => i);
     const pos = order.indexOf(index);
@@ -1519,8 +1521,12 @@ function accountCenterCards() {
     for (let k = pos + 1; k < order.length; k += 1) {
       if (alive[order[k]] === 'alive') { next = order[k]; break; }
     }
-    if (next < 0) next = pos + 1 < order.length ? order[pos + 1] : -1;
-    if (next < channel.lines.length) {
+    if (next < 0) {
+      for (let k = pos + 1; k < order.length; k += 1) {
+        if (alive[order[k]] !== 'dead') { next = order[k]; break; }
+      }
+    }
+    if (next >= 0 && next < channel.lines.length) {
       liveStatus(`${message}，即将切换线路 ${next + 1}…`);
       liveState.retryTimer = setTimeout(() => {
         liveState.retryTimer = null;
@@ -1530,8 +1536,39 @@ function accountCenterCards() {
         scheduleReprobe(channel, liveState.token);
       }, 800);
     } else {
-      liveStatus(`全部线路暂不可用（${message}）。可稍后重试或选择其他频道。`);
+      // 本频道线路全部用尽：自动切到列表里的下一个频道并循环，直到找到能播的节目。
+      switchToNextLiveChannel(channel, message, token);
     }
+  }
+
+  // 全线路不可用时自动换台：从当前频道往后找下一个没试过的频道；整轮试完就清空记录重新循环。
+  // 用户手动选台会清空 autoSwitchTried，因此手动操作始终优先，不会被自动换台覆盖。
+  function switchToNextLiveChannel(channel, message, token) {
+    const list = liveState.channels || [];
+    if (!list.length) {
+      liveStatus(`${channel.name} 全部线路暂不可用（${message}）。`);
+      return;
+    }
+    const idx = list.findIndex((item) => item.id === channel.id);
+    let next = null;
+    for (let k = 1; k <= list.length; k += 1) {
+      const cand = list[((idx >= 0 ? idx : -1) + k) % list.length];
+      if (cand && !liveState.autoSwitchTried.has(cand.id)) { next = cand; break; }
+    }
+    if (!next) {
+      // 一轮频道全部试过：清空记录再来一轮，保证始终能找到可播节目。
+      liveState.autoSwitchTried = new Set();
+      next = list[((idx >= 0 ? idx : -1) + 1) % list.length];
+    }
+    if (!next) return;
+    liveState.autoSwitchTried.add(channel.id);
+    liveState.autoSwitchTried.add(next.id);
+    liveStatus(`${channel.name} 全部线路不可用（${message}），自动切换到 ${next.name}…`);
+    liveState.retryTimer = setTimeout(() => {
+      liveState.retryTimer = null;
+      if (token !== liveState.token) return; // 用户已手动切台或关闭播放
+      selectLiveChannel(next, { auto: true });
+    }, 1200);
   }
 
   // HTTPS 页面上把 HTTP 直播清单包一层同源代理，避免浏览器混合内容拦截。
@@ -1598,11 +1635,13 @@ function accountCenterCards() {
     const empty = document.getElementById('livePlayerEmpty');
     if (empty) empty.classList.add('hidden');
     const secure = location.protocol === 'https:';
-    // HTTPS 页面下清单统一走同源代理：规避混合内容与开源站 CORS/防盗链，
-    // 与后台探活路径保持一致（代理端点 http/https 上游均支持）。
-    const url = secure ? liveProxy(line.url) : line.url;
-    const viaProxy = secure && /\.m3u8(?:[?#]|$)/i.test(line.url);
-    liveStatus(`正在连接线路 ${index + 1} · ${line.source || '直播源'}${viaProxy ? '（HTTPS 代理）' : ''}…`);
+    // 直连优先：探通过的 HTTPS 线路直接让浏览器拉上游清单——不占本站带宽、少一跳更快更稳。
+    // 探不通（源站无 CORS / 防盗链 / 证书问题）就用同源代理。
+    // HTTP 线路在 HTTPS 页面会被混合内容强制拦截，只能走代理。
+    const canDirect = secure && liveState.directResults[index] === true;
+    let viaProxy = !canDirect;
+    const sourceUrl = () => (viaProxy ? liveProxy(line.url) : line.url);
+    liveStatus(`正在连接线路 ${index + 1} · ${line.source || '直播源'}${viaProxy && secure ? '（本站代理）' : ''}…`);
     liveState.watchdog = setTimeout(() => failLiveLine(channel, index, token, '连接超时'), 20000);
     video.onplaying = () => {
       if (token !== liveState.token) return;
@@ -1622,6 +1661,8 @@ function accountCenterCards() {
       clearTimeout(liveState.watchdog);
     };
     video.onerror = () => {
+      // 直连被浏览器/源站拒绝时，改走本站代理再试一次；只回退一次，避免来回打转。
+      if (!hasPlayed && retryViaProxy('直连被源站拒绝')) return;
       // 已经出过画的线路先原地恢复，起播阶段才直接换线。
       if (hasPlayed) { recoverLiveLine('播放中断'); return; }
       failLiveLine(channel, index, token, '播放失败');
@@ -1653,99 +1694,131 @@ function accountCenterCards() {
     video.onwaiting = armLiveStall;
     video.onstalled = armLiveStall;
 
-    if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = url;
-      video.play().catch(() => liveStatus('线路已加载，点击播放器开始播放'));
-      return;
+    // 直连失败回落同源代理：源站无 CORS / 防盗链 / 证书问题时改走本站代理再试一次。
+    // 只回退一次，避免直连与代理之间来回打转。
+    function retryViaProxy(reason) {
+      if (viaProxy || !canDirect) return false;
+      viaProxy = true;
+      liveState.hlsRetry = 0;
+      clearTimeout(liveState.watchdog);
+      liveState.watchdog = setTimeout(() => failLiveLine(channel, index, token, '连接超时'), 20000);
+      liveStatus(`${reason}，改用本站代理重连线路 ${index + 1}…`);
+      try { if (liveState.hls) { liveState.hls.destroy(); liveState.hls = null; } } catch { /* 已销毁时忽略 */ }
+      startSource();
+      return true;
     }
-    try {
-      const Hls = await ensureHls();
-      if (token !== liveState.token) return;
-      if (!Hls.isSupported()) {
-        failLiveLine(channel, index, token, '当前浏览器不支持 HLS');
+
+    function startSource() {
+      const native = video.canPlayType('application/vnd.apple.mpegurl');
+      if (native) {
+        video.src = sourceUrl();
+        // 播不起来时 onerror 已有更准确的提示，这里不要覆盖它。
+        video.play().catch(() => {
+          if (video.error) return;
+          liveStatus('线路已加载，点击播放器开始播放');
+        });
         return;
       }
-      const hls = new window.Hls({
-        // 参考 hls.js 官方配置建议：直播延迟以 3 个目标时长为准，最多容忍 10 个；
-        // 关掉低延迟模式（IPTV 不做 LL-HLS），缓冲上限控制内存，按播放器尺寸选档省带宽。
-        lowLatencyMode: false,
-        liveSyncDurationCount: 3,
-        liveMaxLatencyDurationCount: 10,
-        maxBufferLength: 20,
-        backBufferLength: 30,
-        capLevelToPlayerSize: true,
-        manifestLoadingTimeOut: 12000,
-        levelLoadingTimeOut: 12000,
-        fragLoadingTimeOut: 15000,
-        manifestLoadingMaxRetry: 2,
-        levelLoadingMaxRetry: 4,
-        fragLoadingMaxRetry: 6,
-      });
-      liveState.hls = hls;
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (token !== liveState.token) return;
-        // 按清单里的 CODECS 预检：解不了的视频编码（典型是 H.265）只会出声音，不会出画面。
-        // 整条线路都不支持就切下一条；混合编码则锁定到可解码的档位，避免 ABR 切过去又没画面。
-        const levels = Array.isArray(hls.levels) ? hls.levels : [];
-        const visual = levels
-          .map((level, levelIndex) => ({ level, levelIndex }))
-          .filter(({ level }) => levelVideoCodec(level) || (level.attrs && level.attrs.RESOLUTION));
-        if (levels.length && !visual.length) {
-          failLiveLine(channel, index, token, '该线路只有音频轨');
-          return;
-        }
-        const playable = visual.filter(({ level }) => videoCodecSupported(levelVideoCodec(level)));
-        if (visual.length && !playable.length) {
-          const codec = levelVideoCodec(visual[0].level);
-          failLiveLine(channel, index, token, /^(hvc|hev)/.test(codec) ? 'H.265 编码，当前浏览器不支持' : '视频编码当前浏览器不支持');
-          return;
-        }
-        if (playable.length < visual.length) {
-          hls.currentLevel = playable[0].levelIndex;
-          liveStatus(`已避开当前设备无法解码的编码，播放线路 ${index + 1}`);
-        }
-        video.play().catch(() => liveStatus('线路已加载，点击播放器开始播放'));
-      });
-      hls.on(Hls.Events.ERROR, (event, data) => {
-        if (!data || !data.fatal || token !== liveState.token) return;
-        // 已出画的线路：网络重连额度 4 次、解码恢复额度 3 次；
-        // 额度用完后不直接换线，先走原地恢复（跳直播边缘 + startLoad），推不动才切下一条。
-        const networkError = data.type === Hls.ErrorTypes.NETWORK_ERROR;
-        const mediaError = data.type === Hls.ErrorTypes.MEDIA_ERROR;
-        const playedBudget = networkError ? 4 : mediaError ? 3 : 0;
-        if (hasPlayed && playedBudget && liveState.hlsRetry < playedBudget) {
-          liveState.hlsRetry += 1;
-          liveStatus(networkError
-            ? `线路 ${index + 1} 网络波动，正在原地重连（第 ${liveState.hlsRetry} 次）…`
-            : `线路 ${index + 1} 解码波动，正在原地恢复（第 ${liveState.hlsRetry} 次）…`);
-          if (networkError) hls.startLoad();
-          else hls.recoverMediaError();
-          return;
-        }
-        if (hasPlayed) {
-          recoverLiveLine(data.details === 'bufferAppendError' ? '该线路画面编码不受支持' : '直播流连接中断');
-          return;
-        }
-        // 起播阶段（还没出过画）：网络/媒体各 2 次重连机会，仍失败才换线。
-        if (networkError && liveState.hlsRetry < 2) {
-          liveState.hlsRetry += 1;
-          liveStatus(`线路 ${index + 1} 网络抖动，正在重连（第 ${liveState.hlsRetry} 次）…`);
-          hls.startLoad();
-          return;
-        }
-        if (mediaError && liveState.hlsRetry < 2) {
-          liveState.hlsRetry += 1;
-          liveStatus(`线路 ${index + 1} 解码异常，正在恢复…`);
-          hls.recoverMediaError();
-          return;
-        }
-        failLiveLine(channel, index, token, data.details === 'bufferAppendError' ? '该线路画面编码不受支持' : '直播流连接失败');
-      });
-      hls.loadSource(url);
-      hls.attachMedia(video);
-    } catch (error) {
-      failLiveLine(channel, index, token, error.message || '播放器初始化失败');
+      startHls();
     }
+
+    async function startHls() {
+      try {
+        const Hls = await ensureHls();
+        if (token !== liveState.token) return;
+        if (!Hls.isSupported()) {
+          failLiveLine(channel, index, token, '当前浏览器不支持 HLS');
+          return;
+        }
+        const hls = new window.Hls({
+          // 参考 hls.js 官方配置建议：直播延迟以 3 个目标时长为准，最多容忍 10 个；
+          // 关掉低延迟模式（IPTV 不做 LL-HLS），缓冲上限控制内存，按播放器尺寸选档省带宽。
+          lowLatencyMode: false,
+          liveSyncDurationCount: 3,
+          liveMaxLatencyDurationCount: 10,
+          maxBufferLength: 20,
+          backBufferLength: 30,
+          capLevelToPlayerSize: true,
+          manifestLoadingTimeOut: 12000,
+          levelLoadingTimeOut: 12000,
+          fragLoadingTimeOut: 15000,
+          manifestLoadingMaxRetry: 2,
+          levelLoadingMaxRetry: 4,
+          fragLoadingMaxRetry: 6,
+        });
+        liveState.hls = hls;
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (token !== liveState.token || liveState.hls !== hls) return;
+          // 按清单里的 CODECS 预检：解不了的视频编码（典型是 H.265）只会出声音，不会出画面。
+          // 整条线路都不支持就切下一条；混合编码则锁定到可解码的档位，避免 ABR 切过去又没画面。
+          const levels = Array.isArray(hls.levels) ? hls.levels : [];
+          const visual = levels
+            .map((level, levelIndex) => ({ level, levelIndex }))
+            .filter(({ level }) => levelVideoCodec(level) || (level.attrs && level.attrs.RESOLUTION));
+          if (levels.length && !visual.length) {
+            failLiveLine(channel, index, token, '该线路只有音频轨');
+            return;
+          }
+          const playable = visual.filter(({ level }) => videoCodecSupported(levelVideoCodec(level)));
+          if (visual.length && !playable.length) {
+            const codec = levelVideoCodec(visual[0].level);
+            failLiveLine(channel, index, token, /^(hvc|hev)/.test(codec) ? 'H.265 编码，当前浏览器不支持' : '视频编码当前浏览器不支持');
+            return;
+          }
+          if (playable.length < visual.length) {
+            hls.currentLevel = playable[0].levelIndex;
+            liveStatus(`已避开当前设备无法解码的编码，播放线路 ${index + 1}`);
+          }
+          video.play().catch(() => {
+            if (video.error) return;
+            liveStatus('线路已加载，点击播放器开始播放');
+          });
+        });
+        hls.on(Hls.Events.ERROR, (event, data) => {
+          if (!data || !data.fatal || token !== liveState.token || liveState.hls !== hls) return;
+          // 直连阶段被拒（跨域无 CORS / 源站拒绝）：改走本站代理再试一次。
+          if (!hasPlayed && retryViaProxy('直连被源站拒绝')) return;
+          // 已出画的线路：网络重连额度 4 次、解码恢复额度 3 次；
+          // 额度用完后不直接换线，先走原地恢复（跳直播边缘 + startLoad），推不动才切下一条。
+          const networkError = data.type === Hls.ErrorTypes.NETWORK_ERROR;
+          const mediaError = data.type === Hls.ErrorTypes.MEDIA_ERROR;
+          const playedBudget = networkError ? 4 : mediaError ? 3 : 0;
+          if (hasPlayed && playedBudget && liveState.hlsRetry < playedBudget) {
+            liveState.hlsRetry += 1;
+            liveStatus(networkError
+              ? `线路 ${index + 1} 网络波动，正在原地重连（第 ${liveState.hlsRetry} 次）…`
+              : `线路 ${index + 1} 解码波动，正在原地恢复（第 ${liveState.hlsRetry} 次）…`);
+            if (networkError) hls.startLoad();
+            else hls.recoverMediaError();
+            return;
+          }
+          if (hasPlayed) {
+            recoverLiveLine(data.details === 'bufferAppendError' ? '该线路画面编码不受支持' : '直播流连接中断');
+            return;
+          }
+          // 起播阶段（还没出过画）：网络/媒体各 2 次重连机会，仍失败才换线。
+          if (networkError && liveState.hlsRetry < 2) {
+            liveState.hlsRetry += 1;
+            liveStatus(`线路 ${index + 1} 网络抖动，正在重连（第 ${liveState.hlsRetry} 次）…`);
+            hls.startLoad();
+            return;
+          }
+          if (mediaError && liveState.hlsRetry < 2) {
+            liveState.hlsRetry += 1;
+            liveStatus(`线路 ${index + 1} 解码异常，正在恢复…`);
+            hls.recoverMediaError();
+            return;
+          }
+          failLiveLine(channel, index, token, data.details === 'bufferAppendError' ? '该线路画面编码不受支持' : '直播流连接失败');
+        });
+        hls.loadSource(sourceUrl());
+        hls.attachMedia(video);
+      } catch (error) {
+        failLiveLine(channel, index, token, error.message || '播放器初始化失败');
+      }
+    }
+
+    startSource();
   }
 
   // 在 HTTPS 页面上优先选 HTTPS 线路，避免浏览器混合内容拦截触发第一次播放失败；
@@ -1816,6 +1889,25 @@ function accountCenterCards() {
     }
   }
 
+  // 浏览器直连能力探测：只有源站带 CORS 头，浏览器才能直接拉清单与分片。
+  // 探测通过就直连上游——不占本站带宽、少一跳更快更稳；不通过仍走同源代理。
+  // 只在 HTTPS 页面探测 HTTPS 线路：HTTP 线路会被混合内容策略直接拦掉。
+  async function probeDirectUrl(url, timeout = 5000) {
+    if (location.protocol !== 'https:' || !/^https:/i.test(String(url || ''))) return false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      const res = await fetch(url, { mode: 'cors', signal: controller.signal, cache: 'no-store' });
+      if (!res.ok) return false;
+      const head = (await res.text()).slice(0, 64).replace(/^\uFEFF/, '').trimStart();
+      return head.startsWith('#EXTM3U');
+    } catch {
+      return false; // 源站无 CORS 头 / 证书或网络问题
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // 待确认（unknown）线路后台周期复探：首轮探活常因出口超时 / 5xx 暂时不可达，
   // 每隔一段时间重探一次——探到可用转「可用」、明确失败转「失效」，仍不可达保持待确认；
   // 切频道或停止播放时由 stopLivePlayback 清除定时器。
@@ -1867,14 +1959,14 @@ function accountCenterCards() {
       liveStatus('该频道暂无可用线路。');
       return;
     }
-    // 候选排序与后台探测一致：历史健康分优先；同分域名 CDN 线路优先于裸 IPv4；再回退首选位，取前 5 条。
+    // 候选排序与后台探测一致：历史健康分优先；同分域名 CDN 线路优先于裸 IPv4；再回退首选位。
+    // 频道线路本身服务端已截断到最多 5 条，全部纳入候选并全部探完。
     const start = preferredLiveLine(channel);
     const order = lines
       .map((_, i) => i)
       .sort((a, b) => (liveLineScore(lines[b].url) - liveLineScore(lines[a].url))
         || (lineWebTier(lines[b].url) - lineWebTier(lines[a].url))
-        || (a === start ? -1 : b === start ? 1 : a - b))
-      .slice(0, 5);
+        || (a === start ? -1 : b === start ? 1 : a - b));
     liveState.probeResults = {};
     liveState.lineOrder = order;
     liveState.probeStart = Date.now();
@@ -1883,65 +1975,51 @@ function accountCenterCards() {
     liveState.probeTimer = setTimeout(() => {
       if (token === liveState.token) applyLineHealthMarks();
     }, 12000);
-    // 首播先探活再选线：并发探测候选线路，短窗口内拿到实测可用（alive）的就直接播它，
-    // 避免一进来先撞坏线黑屏等待；窗口内没探到可用线，再乐观起播排序首位兜底，
-    // 后台未返回的探测结果继续补齐，供失败切线与健康分使用。
-    const probes = order.map((i) =>
-      probeLiveUrl(lines[i].url, 6500)
-        .then((st) => ({ i, st }))
-        .catch(() => ({ i, st: 'unknown' })),
-    );
-    let picked = order[0];
-    try {
-      const settled = await Promise.race([
-        Promise.all(probes),
-        new Promise((resolve) => setTimeout(resolve, 3000)),
-      ]);
-      if (token !== liveState.token) return;
-      if (Array.isArray(settled)) {
-        settled.forEach(({ i, st }) => {
-          liveState.probeResults[i] = st;
-          if (st === 'alive') noteLiveHealth(lines[i].url, true);
-          else if (st === 'dead') noteLiveHealth(lines[i].url, false);
-          // unknown：出口抖动，不写健康分，避免一次探不到就把活线扣分沉底
-        });
-        applyLineHealthMarks();
-      }
-      const aliveIdx = order.find((i) => liveState.probeResults[i] === 'alive');
-      if (aliveIdx >= 0) picked = aliveIdx;
-    } catch { /* 探活异常回退兜底线 */ }
-    // 补齐窗口内尚未返回的探测结果，用于后续切线跳过坏线。
-    probes.forEach((p) => p.then(({ i, st }) => {
-      if (token !== liveState.token) return;
-      if (liveState.probeResults[i] === undefined) {
-        liveState.probeResults[i] = st;
-        if (st === 'alive') noteLiveHealth(lines[i].url, true);
-        else if (st === 'dead') noteLiveHealth(lines[i].url, false);
-        applyLineHealthMarks();
-      }
+    // 起播前把候选线路全部探完再选线：并发探测（上限 6 路，避免打满出口），最长等 6.5s。
+    // 不做乐观起播——先播再发现线路是死的，用户只会看到黑屏和连续切线。
+    // 直连能力探测与健康探测并行：探通 CORS 的 HTTPS 线路直接连上游，其余走同源代理。
+    liveStatus('正在检测线路状态…');
+    const settled = [];
+    const directResults = {};
+    const directPromises = order.map((i) => probeDirectUrl(lines[i].url, 5000).then((ok) => {
+      directResults[i] = ok;
     }));
-    // 其余线路也要探：只探前 5 条时后面每条永远停在「检测中」。3 路并发，避免 es 出口被打满；
-    // 已在首播竞争里的线路跳过，结果同样回写三态与健康分。
-    const rest = lines.map((_, i) => i).filter((i) => !order.includes(i));
-    if (rest.length) {
-      let cursor = 0;
-      const worker = async () => {
-        while (cursor < rest.length) {
-          if (token !== liveState.token) return;
-          const i = rest[cursor];
-          cursor += 1;
-          const st = await probeLiveUrl(lines[i].url, 6500).catch(() => 'unknown');
-          if (token !== liveState.token) return;
-          if (liveState.probeResults[i] === undefined) {
-            liveState.probeResults[i] = st;
-            if (st === 'alive') noteLiveHealth(lines[i].url, true);
-            else if (st === 'dead') noteLiveHealth(lines[i].url, false);
-            applyLineHealthMarks();
-          }
-        }
-      };
-      Promise.all([worker(), worker(), worker()]).catch(() => {});
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < order.length) {
+        const i = order[cursor];
+        cursor += 1;
+        const st = await probeLiveUrl(lines[i].url, 6500).catch(() => 'unknown');
+        settled.push({ i, st });
+      }
+    };
+    await Promise.all([
+      Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]),
+      Promise.all(directPromises),
+    ]);
+    if (token !== liveState.token) return;
+    liveState.directResults = directResults;
+    settled.forEach(({ i, st }) => {
+      liveState.probeResults[i] = st;
+      if (st === 'alive') noteLiveHealth(lines[i].url, true);
+      else if (st === 'dead') noteLiveHealth(lines[i].url, false);
+      // unknown：出口抖动，不写健康分，避免一次探不到就把活线扣分沉底
+    });
+    applyLineHealthMarks();
+    const aliveIdx = order.find((i) => liveState.probeResults[i] === 'alive');
+    const unknownIdx = order.find((i) => liveState.probeResults[i] === 'unknown');
+    if (aliveIdx < 0) {
+      // 全部线路都被明确判死：不在死频道上空转，自动切到下一个频道（循环）。
+      const allDead = settled.length > 0 && settled.every(({ st }) => st === 'dead');
+      if (allDead) {
+        liveState.autoSwitchTried.add(channel.id);
+        switchToNextLiveChannel(channel, '线路状态检测未通过', token);
+        return;
+      }
+      // 探测层不可达（unknown）：无法判定线路已死，仍起播一条未被判死的线路，失败再走切线逻辑。
     }
+    // 优先起播探测通过的线路；没有可用线路时退到「待确认」的线路，而不是已被判死的线路。
+    const picked = aliveIdx >= 0 ? aliveIdx : (unknownIdx >= 0 ? unknownIdx : order[0]);
     liveState.lineIndex = picked;
     updateLiveActive();
     loadLiveLine(channel, picked);
@@ -2061,8 +2139,10 @@ function accountCenterCards() {
     });
   }
 
-  function selectLiveChannel(channel) {
+  function selectLiveChannel(channel, options = {}) {
     if (!channel) return;
+    // 用户手动选台：清掉自动换台记录，自动换台不再覆盖用户选择。
+    if (!options.auto) liveState.autoSwitchTried = new Set();
     liveState.current = channel;
     const name = document.getElementById('liveChannelName');
     const badge = document.getElementById('liveGroupBadge');
@@ -2158,6 +2238,13 @@ function accountCenterCards() {
       liveState.total = Number(data.total) || 0;
       liveState.pg = Number(data.page) || 1;
       liveState.pagecount = Number(data.pagecount) || 1;
+      // 服务端已带实测健康结论（healthAlive）：可用与已失效的频道都直接采纳，
+      // 不再为整页频道重复回源探测——探测走本站代理，每次都要占出口带宽。
+      // 用户手动点开某个频道时仍会重新探活，结论过期也不影响单台起播。
+      liveState.channels.forEach((channel) => {
+        if (channel.healthAlive === true) liveState.health.set(channel.id, true);
+        else if (channel.healthAlive === false) liveState.health.set(channel.id, false);
+      });
       clear(host);
       const count = document.getElementById('liveCount');
       if (count) count.textContent = `${liveState.total} 个频道`;

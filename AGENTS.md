@@ -47,6 +47,16 @@
 - 双源播放：仅暴风条目按片名（NFKC/空白规范化全等）+ 年份对位厂长，给出可播的「趣影二线」；厂长条目自身可播，不再跨源对位
 - 全部失败：浏览器文档导航回 `/?error=playback` 并提示“所有播放源暂不可用”；API、TVBox、`/resolve` 返回 HTTP 502 JSON
 
+## 直播播放策略
+- 账号门槛：`/live-proxy.m3u8`、`/live-seg`（网页端直播代理入口）在 `AUTH_PROTECTED_PATHS` 中，与片库同一套 token 校验；网页用 HttpOnly Cookie `qy_auth` 自动带上。TVBox 走 `/live.m3u`（上游直链），不受影响
+- `/api/live/warm` 保持公开：Cloudflare Cron 用 `internalGet` 无凭据调用，保护它会导致定时预热失效
+- 起播策略：候选线路全部探完才起播（6 路并发、最长 6.5s），不做乐观起播；探测三态 `alive` / `dead` / `unknown`（代理 5xx/408/429/超时算 unknown，不算死）
+- 选线优先级：`alive` → `unknown` → 顺序首条；已判死的线路不再重试
+- 直连优先：HTTPS 页面且源站带 CORS（浏览器 `mode:'cors'` 探测通过）时浏览器直连上游，不占本站带宽；否则走同源代理（HTTP 线路在 HTTPS 页面会被混合内容拦截，只能代理）。直连失败自动回落代理重试一次
+- 换台：某频道线路全部用尽时自动切到列表里的下一个频道并循环（`autoSwitchTried` 记录已试频道，一轮试完清空重来）；用户手动选台会清空该记录，自动换台不会覆盖用户选择
+- 探活省流量：服务端 `healthAlive` 结论直接采纳，不再为整页频道重复回源探测；用户点开某台仍会重新探活
+- 前端资源版本：`public/index.html` 里 `/app.js?v=...` 的版本串必须随 `public/app.js` 改动一起更新（静态资源 `max-age=86400`，不改版本号用户会一直跑旧代码）
+
 ## 环境变量
 - `DATABASE_URL` / `POSTGRES_URL` / `POSTGRES_URL_NON_POOLING`（或 `PGHOST`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`）：PostgreSQL 连接；线上 Worker 通过 `HYPERDRIVE` 绑定访问 Neon
 - `VOD_DB_PATH`：本地 SQLite 回退时的文件路径，默认 `dyrs-vod-web/data/catalog.db`
@@ -60,7 +70,7 @@
 - `UPSTREAM_LIST_TTL_MS` / `UPSTREAM_DETAIL_TTL_MS`：列表/详情缓存与入库有效期，默认 3600000 / 43200000（60min / 12h）
 - `VOD_PAGE_SIZE`：前台/TVBox 列表每页条数，默认 40（10–100）
 - `ADMIN_PASSWORD`：数据库为空时的初始管理员密码，默认 `admin123`
-- `REQUIRE_CARD`：默认开启（`!== '0'`）。开启后片库列表/详情/搜索/TVBox 配置/播放解析/直播均需有效账号 token；关闭则公开访问
+- `REQUIRE_CARD`：默认开启（`!== '0'`）。开启后片库列表/详情/搜索/TVBox 配置/播放解析/直播均需有效账号 token；关闭则公开访问。网页端直播代理入口（`/live-proxy.m3u8`、`/live-seg`）同样受保护
 - `LEGACY_CARD_AUTH`：默认 `1`，允许旧 `?code=` 卡密过渡访问；存量客户端全部换成 `?token=` 后可设 `0`
 - `AUTH_TOKEN_TTL_DAYS`：账号 token 有效期天数，默认 180
 - `EMAIL_VERIFY`：默认开启；设 `0` 关闭注册邮箱验证（仅本地调试/应急）
