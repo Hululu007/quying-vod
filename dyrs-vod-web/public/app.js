@@ -1876,8 +1876,8 @@ function accountCenterCards() {
     try {
       const res = await fetch(`/live-proxy.m3u8?url=${encodeURIComponent(url)}`, { signal: controller.signal, cache: 'no-store' });
       if (!res.ok) {
-        // 5xx/408/429 多为代理或源站临时不可达；400/401/403/404/410 才按明确失败处理。
-        const transient = res.status >= 500 || res.status === 408 || res.status === 429;
+        // 5xx/408/429 多为代理或源站临时不可达；401 是本站未授权（未登录），不是线路故障。
+        const transient = res.status >= 500 || res.status === 408 || res.status === 429 || res.status === 401;
         return transient ? 'unknown' : 'dead';
       }
       const head = (await res.text()).slice(0, 128).replace(/^\uFEFF/, '').trimStart();
@@ -1947,6 +1947,12 @@ function accountCenterCards() {
 
   async function startLivePlayback(channel) {
     if (!channel) return;
+    // 直播需登录：未登录直接拦在播放器外，避免探测一圈才发现拿不到清单。
+    if (!auth) {
+      liveStatus('登录后才可观看直播，请先登录账号。');
+      openAuthModal('login');
+      return;
+    }
     stopLivePlayback();
     const token = liveState.token;
     const lines = channel.lines || [];
@@ -2697,7 +2703,7 @@ function accountCenterCards() {
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
         '榜单参数：t=new 最新（豆瓣新片榜）、t=hot 最热（豆瓣实时热门电影与剧集）、t=score 高分推荐（豆瓣电影 Top250），标题再按片名精确匹配本站可播片源，均可与 year 组合使用；它们也出现在 TVBox 的分类（class）中。'),
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
-        '播放源：详情 vod_play_from 中「趣影一线」为暴风源，「趣影二线」为厂长源；暴风条目会按片名+年份对位厂长可播地址，vod_play_url 以 $$$ 与之一一对应。'),
+        '播放源：详情 vod_play_from 中「趣影一线」为该条目自身来源，「趣影二线」为另一采集源对位的同片线路；两源按片名（忽略大小写与空格）+年份匹配，vod_play_url 以 $$$ 与之一一对应，跨源对位失败时只有一线。'),
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },
         '创意频道：/api/vod/channels 返回频道清单（高分榜、口碑榜、猜你喜欢、影视系列、明星频道、国漫）。频道片源优先从本站数据库筛选，不足时自动采集并入库；高分榜/口碑榜评分来自采集站点，非豆瓣官方数据。id=guess 需 POST JSON：seeds（最近浏览的影片 ID，≤5 个）、exclude（需排除的 ID，≤20 个），无有效种子时回退口碑榜；该接口响应为 no-store，浏览记录不上共享缓存。'),
       el('p', { style: 'font-size:13px;color:var(--text-dim);line-height:1.8' },

@@ -1,5 +1,5 @@
 ## 项目概述
-把厂长资源 `changzhang.tv`（主源，替代原 4K 站 `4kcz.com`）与 `bfzy1–5.tv`（暴风，仅元数据兜底，播放地址自 2026-11 起全站 404）的公开采集接口适配为一个统一的 TVBox / MacCMS 兼容 JSON 片库。服务只读取源站公开接口，不保存影片文件；播放时返回上游直链 m3u8 地址。
+把厂长资源 `changzhang.tv`（主源，替代原 4K 站 `4kcz.com`）与 `bfzy1–5.tv`（暴风，元数据兜底 + 可播直链 `v.fengbao14.com`，2026-11 曾全站 404，2026-12 复测恢复）的公开采集接口适配为一个统一的 TVBox / MacCMS 兼容 JSON 片库。服务只读取源站公开接口，不保存影片文件；播放时返回上游直链 m3u8 地址。
 
 ## 技术栈
 - Node.js 24+；线上运行于 Cloudflare Workers（`nodejs_compat`），内置 `http`/`https`/`fs`/`path` + `node:sqlite`
@@ -44,11 +44,12 @@
 - 每个源总 Deadline 5 秒（`UPSTREAM_TIMEOUT_MS`，默认 5000），超时或异常立即切下一个源
 - ID 约定：厂长 `cz-N`、暴风纯数字；不同源的 ID 不得互传（数字段各自独立，互传会放错片）
 - 分类：厂长 `type_id` 1–5 与我方一级分类一一对应，列表行经 `CZ_LEAF_TO_HEADLINE` 归一；子分类与年份筛选回退暴风
-- 双源播放：仅暴风条目按片名（NFKC/空白规范化全等）+ 年份对位厂长，给出可播的「趣影二线」；厂长条目自身可播，不再跨源对位
+- 双源播放：详情与 `/play.m3u8` 的分组来自同一个 `playGroupsFor()`——「趣影一线」= 条目自身来源，「趣影二线」= 另一采集源对位的同片线路；两源按片名（忽略大小写与空格）+ 年份对位，对位不到就只有一线。剧集序号 `p` 是跨线路的全局连续序号，详情展示与播放解析必须用同一份分组，否则序号错位
 - 全部失败：浏览器文档导航回 `/?error=playback` 并提示“所有播放源暂不可用”；API、TVBox、`/resolve` 返回 HTTP 502 JSON
+- 海报代理：图床冷缓存时首字节常见 3~10 秒，海报回源单独用 `IMAGE_TIMEOUT_MS`（默认 20000），不复用 5 秒的接口 deadline；回源超时/网络错误时 302 让浏览器直接取图床（图床带 24h 缓存且允许跨域），只有图床明确返回 4xx 才回 404
 
 ## 直播播放策略
-- 账号门槛：`/live-proxy.m3u8`、`/live-seg`（网页端直播代理入口）在 `AUTH_PROTECTED_PATHS` 中，与片库同一套 token 校验；网页用 HttpOnly Cookie `qy_auth` 自动带上。TVBox 走 `/live.m3u`（上游直链），不受影响
+- 账号门槛：`/live-proxy.m3u8`、`/live-seg`（网页端直播代理入口）在 `AUTH_PROTECTED_PATHS` 中，与片库同一套 token 校验；网页用 HttpOnly Cookie `qy_auth` 自动带上。TVBox 走 `/live.m3u`（上游直链），不受影响。前端 `startLivePlayback()` 另有登录闸门：未登录直接提示「登录后才可观看直播」并弹登录框，不做线路探测；探活遇到 401 记为 unknown（未授权不是线路故障）
 - `/api/live/warm` 保持公开：Cloudflare Cron 用 `internalGet` 无凭据调用，保护它会导致定时预热失效
 - 起播策略：候选线路全部探完才起播（6 路并发、最长 6.5s），不做乐观起播；探测三态 `alive` / `dead` / `unknown`（代理 5xx/408/429/超时算 unknown，不算死）
 - 选线优先级：`alive` → `unknown` → 顺序首条；已判死的线路不再重试
@@ -64,6 +65,7 @@
 - `CZ_UPSTREAM_HOST`：厂长 API 镜像列表，默认 `https://api.changzhang.tv`（兼容旧变量 `FOURKCZ_UPSTREAM_HOST`）；`CZ_SITE_HOST` 为主站 Referer，默认 `https://changzhang.tv`
 - `VOD_UPSTREAM_HOST`：暴风线路列表，默认 `bfzy1–5.tv`
 - `UPSTREAM_TIMEOUT_MS`：单源总超时，默认 5000
+- `IMAGE_TIMEOUT_MS`：海报回源超时，默认 20000（图床冷缓存首字节慢，不能用接口的 5 秒 deadline）
 - `UPSTREAM_MIN_INTERVAL_MS`：同一主机两次请求的最小间隔，默认 400（防风控）
 - `UPSTREAM_COOLDOWN_MS`：主机失败后的冷却时间，默认 120000（2 分钟）
 - `UPSTREAM_BLOCK_COOLDOWN_MS`：主机被拦截/停运后的冷却时间，默认 900000（15 分钟）
