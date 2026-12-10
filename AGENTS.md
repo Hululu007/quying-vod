@@ -56,7 +56,10 @@
 - 选线优先级：`alive` → `unknown` → 顺序首条；已判死的线路不再重试
 - 直连优先：HTTPS 页面且源站带 CORS（浏览器 `mode:'cors'` 探测通过）时浏览器直连上游，不占本站带宽；否则走同源代理（HTTP 线路在 HTTPS 页面会被混合内容拦截，只能代理）。直连失败自动回落代理重试一次
 - 换台：某频道线路全部用尽时自动切到列表里的下一个频道并循环（`autoSwitchTried` 记录已试频道，一轮试完清空重来）；用户手动选台会清空该记录，自动换台不会覆盖用户选择
+- 探测结论按频道隔离：`selectLiveChannel()` 先清空 `liveState.probeResults` 再渲染线路按钮，新频道的线路在结果出来前显示「检测中」；否则会沿用上一个频道的「可用/失效」标签，失败回写也会拿旧结论把新频道误判成全部线路不可用而误换台
+- 列表刷新不换台：`loadLiveChannels()` 重绘列表后只刷新高亮，不重新 `selectLiveChannel()`（会重置探测状态并重新起播）；当前频道不在本页（分组/分页/搜索词变了）时保持正在播的节目，不擅自切到列表第一个
 - 探活省流量：服务端 `healthAlive` 结论直接采纳，不再为整页频道重复回源探测；用户点开某台仍会重新探活
+- 后台 B 层选源：`/api/admin/live/status` 返回 `pick.github`（有 `GITHUB_TOKEN`）与 `pick.local`（非 Worker/Vercel）两个能力位，后台据此禁用不可用的触发按钮并说明原因，不让用户点了才吃「未配置环境变量」；生产 Worker 上两条路都不可用时靠 `.github/workflows/live-pick.yml` 的定时任务
 - 前端资源版本：`public/index.html` 里 `/app.js?v=...` 的版本串必须随 `public/app.js` 改动一起更新（静态资源 `max-age=86400`，不改版本号用户会一直跑旧代码）
 
 ## 环境变量

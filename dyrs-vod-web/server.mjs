@@ -3603,6 +3603,12 @@ async function handleAdmin(req, res, p, url) {
           }
           : null,
         list,
+        // B 层选源的两条触发路径各需要不同的运行环境/凭据，前端据此禁用按钮并说明原因，
+        // 避免点了才弹出「未配置环境变量」。
+        pick: {
+          github: Boolean(ENV.GITHUB_TOKEN || ENV.GITHUB_PAT),
+          local: !isWorkers && !ENV.VERCEL,
+        },
       };
       if (!dbAvailable) out.warning = '后台未启用：数据库不可用（DISABLE_DB=1 或 SQLite/pg 初始化失败）';
       sendJson(res, 200, out);
@@ -3737,7 +3743,7 @@ async function handleAdmin(req, res, p, url) {
       if (body.run_now) {
         // 本地/自有 Node 进程直接跑；Vercel / Worker 上没有 tools 目录或不允许子进程时给出明确提示
         if (isWorkers || ENV.VERCEL) {
-          sendJson(res, 400, { ok: false, error: '当前运行环境不支持本机执行，请改用 GitHub Actions 触发' });
+          sendJson(res, 400, { ok: false, error: '当前运行环境不支持本机执行（Worker/Vercel 无子进程），请改用 GitHub Actions 触发' });
           return;
         }
         try {
@@ -3759,7 +3765,13 @@ async function handleAdmin(req, res, p, url) {
       // GitHub Actions 路线（owner/repo 需为完整名，如 ly194589/quying-vod）
       const token = ENV.GITHUB_TOKEN || ENV.GITHUB_PAT;
       const repo = String(ENV.GITHUB_REPO || 'ly194589/quying-vod').replace(/^\/+|\/+$/g, '');
-      if (!token) { sendJson(res, 400, { ok: false, error: '未配置 GITHUB_TOKEN 环境变量' }); return; }
+      if (!token) {
+        sendJson(res, 400, {
+          ok: false,
+          error: '服务端未配置 GITHUB_TOKEN，无法手动触发 workflow；B 层探测由仓库内定时任务自动执行（.github/workflows/live-pick.yml）',
+        });
+        return;
+      }
       try {
         const repoResp = await fetch(`https://api.github.com/repos/${repo}`, {
           headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },

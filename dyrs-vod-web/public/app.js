@@ -1976,6 +1976,8 @@ function accountCenterCards() {
     liveState.probeResults = {};
     liveState.lineOrder = order;
     liveState.probeStart = Date.now();
+    // 立刻把线路标回「检测中」：新频道的结论还没出来时不能挂着上一个频道的标签。
+    applyLineHealthMarks();
     clearTimeout(liveState.probeTimer);
     // 12 秒后还没探出结果的线路从「检测中」降级为「待确认」，避免一直转圈。
     liveState.probeTimer = setTimeout(() => {
@@ -2149,6 +2151,11 @@ function accountCenterCards() {
     if (!channel) return;
     // 用户手动选台：清掉自动换台记录，自动换台不再覆盖用户选择。
     if (!options.auto) liveState.autoSwitchTried = new Set();
+    // 探测结论按频道隔离：切台先清空，避免沿用上一个频道的「可用/失效」标签，
+    // 也避免失败回写时拿旧结论把新频道误判成「全部线路不可用」而误换台。
+    liveState.probeResults = {};
+    liveState.probeStart = Date.now();
+    liveState.lineOrder = [];
     liveState.current = channel;
     const name = document.getElementById('liveChannelName');
     const badge = document.getElementById('liveGroupBadge');
@@ -2289,9 +2296,16 @@ function accountCenterCards() {
         }
       }
       const current = liveState.channels.find((channel) => liveState.current && channel.id === liveState.current.id);
-      if (current) selectLiveChannel(current);
-      else if (liveState.channels[0]) selectLiveChannel(liveState.channels[0]);
-      else {
+      if (current) {
+        // 列表刷新不重选当前频道：重新 select 会清空探测结论、重新起播，
+        // 用户看到的现象就是「线路检测结果还没出来，节目又换了一次」。只刷新高亮。
+        updateLiveActive();
+      } else if (!liveState.current && liveState.channels[0]) {
+        selectLiveChannel(liveState.channels[0]);
+      } else if (liveState.current) {
+        // 当前频道不在本页（分组/分页/搜索词变了）：保持正在播的节目，不擅自切台。
+        updateLiveActive();
+      } else {
         stopLivePlayback();
         liveState.current = null;
         const name = document.getElementById('liveChannelName');
@@ -2308,6 +2322,9 @@ function accountCenterCards() {
 
   function renderLive() {
     stopLivePlayback();
+    // 重新进入直播页：清掉上次的频道选择，让列表加载后重新自动选台起播，
+    // 否则「不擅自换台」的逻辑会把已停止的播放留在原地。
+    liveState.current = null;
     clear(app);
     app.appendChild(el('section', { class: 'hero live-hero' }, [
       el('h2', {}, '电视直播'),

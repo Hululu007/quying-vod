@@ -85,3 +85,31 @@ test('探活三态：代理不可达记 unknown 不判死，仅全部明确判�
   assert.match(app, /if \(st === 'alive'\) noteLiveHealth/);
   assert.match(app, /else if \(st === 'dead'\) noteLiveHealth/);
 });
+
+test('切台清空上一频道的探测结论，新频道线路先回到检测中', () => {
+  // 渲染线路按钮之前先清空结论：否则新频道会挂着上个频道的「可用/失效」标签，
+  // 失败回写也会拿旧结论把新频道误判成全部线路不可用而误换台。
+  assert.match(app, /function selectLiveChannel[\s\S]{0,700}liveState\.probeResults = \{\}[\s\S]{0,300}liveState\.current = channel;/);
+  // 起播时立刻刷新标记，结果没出来前显示「检测中」而不是空白或旧结论。
+  assert.match(app, /liveState\.probeStart = Date\.now\(\);[\s\S]{0,200}applyLineHealthMarks\(\);/);
+});
+
+test('频道列表刷新不重选当前频道，也不会擅自切到别的节目', () => {
+  // 列表重绘后若重新 selectLiveChannel，会重置探测状态并重新起播——
+  // 用户看到的现象就是「线路检测结果还没出来，节目又换了一次」。
+  assert.doesNotMatch(app, /if \(current\) selectLiveChannel\(current\);/);
+  assert.match(app, /else if \(!liveState\.current && liveState\.channels\[0\]\)/);
+  assert.match(app, /当前频道不在本页[\s\S]{0,120}不擅自切台/);
+  // 重新进入直播页要清掉旧选择，否则列表加载后不会自动起播。
+  assert.match(app, /function renderLive\(\)[\s\S]{0,300}liveState\.current = null;/);
+});
+
+test('后台 B 层选源按环境能力禁用按钮，不再只弹「环境变量未配置」', () => {
+  const admin = fs.readFileSync(new URL('./public/admin.js', import.meta.url), 'utf8');
+  const server = fs.readFileSync(new URL('./server.mjs', import.meta.url), 'utf8');
+  assert.match(server, /pick: \{[\s\S]{0,160}github: Boolean\(ENV\.GITHUB_TOKEN \|\| ENV\.GITHUB_PAT\)/);
+  assert.match(server, /local: !isWorkers && !ENV\.VERCEL/);
+  assert.match(admin, /livePickGithub[\s\S]{0,600}disabled = true/);
+  assert.match(admin, /livePickLocal[\s\S]{0,600}disabled = true/);
+  assert.match(admin, /livePickHint/);
+});
