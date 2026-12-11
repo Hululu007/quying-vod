@@ -3763,7 +3763,8 @@ async function handleAdmin(req, res, p, url) {
         return;
       }
       // GitHub Actions 路线（owner/repo 需为完整名，如 ly194589/quying-vod）
-      const token = ENV.GITHUB_TOKEN || ENV.GITHUB_PAT;
+      // trim 掉首尾空白：控制台粘贴很容易带上换行或空格，GitHub 会当成无效凭据报 401
+      const token = String(ENV.GITHUB_TOKEN || ENV.GITHUB_PAT || '').trim();
       const repo = String(ENV.GITHUB_REPO || 'ly194589/quying-vod').replace(/^\/+|\/+$/g, '');
       if (!token) {
         sendJson(res, 400, {
@@ -3784,6 +3785,7 @@ async function handleAdmin(req, res, p, url) {
       const ghErrorText = async (resp) => {
         let detail = '';
         try { detail = String((await resp.json())?.message || '').trim(); } catch { detail = ''; }
+        if (resp.status === 401) detail = `${detail}（密钥内容与 GitHub 令牌不一致：请在 Cloudflare 重新粘贴一次该令牌，或确认令牌未被撤销/轮换）`;
         return `GitHub API 异常：${resp.status}${detail ? ` ${detail}` : ''}`;
       };
       try {
