@@ -488,6 +488,9 @@ export class PgCatalogStore {
     const conn = await this.pool.connect();
     try {
       await conn.query('BEGIN');
+      // 建表语句并发执行时 IF NOT EXISTS 仍可能撞 PostgreSQL 系统表唯一键，
+      // 用事务级 advisory lock 串行化（跨实例同样有效），避免冷启动并发请求 503。
+      await conn.query('SELECT pg_advisory_xact_lock(20261212)');
       for (const stmt of SCHEMA) await conn.query(stmt);
       await conn.query('COMMIT');
     } catch (error) {
