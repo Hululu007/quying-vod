@@ -3772,19 +3772,35 @@ async function handleAdmin(req, res, p, url) {
         });
         return;
       }
+      // GitHub API 强制要求 User-Agent 头，Workers 的 fetch 不会自动补，缺失会被直接 403 拒绝
+      const ghHeaders = (extra) => ({
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': UA,
+        ...(extra || {}),
+      });
+      // 把 GitHub 返回的说明带出来，403/401 不再只剩一个状态码
+      const ghErrorText = async (resp) => {
+        let detail = '';
+        try { detail = String((await resp.json())?.message || '').trim(); } catch { detail = ''; }
+        return `GitHub API 异常：${resp.status}${detail ? ` ${detail}` : ''}`;
+      };
       try {
-        const repoResp = await fetch(`https://api.github.com/repos/${repo}`, {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
-        });
-        if (!repoResp.ok) throw new Error(`GitHub API 异常：${repoResp.status}`);
+        const repoResp = await fetch(`https://api.github.com/repos/${repo}`, { headers: ghHeaders() });
+        if (!repoResp.ok) throw new Error(await ghErrorText(repoResp));
         const repoJson = await repoResp.json();
         const owner = repoJson.owner?.login || repo.split('/')[0];
         const dispatch = await fetch(`https://api.github.com/repos/${owner}/${repoJson.name}/actions/workflows/live-pick.yml/dispatches`, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+          headers: ghHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ ref: 'main', inputs: { group: actionGroup } }),
         });
-        sendJson(res, dispatch.ok ? 200 : 502, { ok: dispatch.ok, status: dispatch.status });
+        if (!dispatch.ok) {
+          sendJson(res, 502, { ok: false, status: dispatch.status, error: await ghErrorText(dispatch) });
+          return;
+        }
+        sendJson(res, 200, { ok: true, status: dispatch.status });
       } catch (error) {
         sendJson(res, 500, { ok: false, error: String((error && error.message) || error) });
       }

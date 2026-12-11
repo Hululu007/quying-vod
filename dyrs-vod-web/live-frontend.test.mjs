@@ -113,3 +113,11 @@ test('后台 B 层选源按环境能力禁用按钮，不再只弹「环境变�
   assert.match(admin, /livePickLocal[\s\S]{0,600}disabled = true/);
   assert.match(admin, /livePickHint/);
 });
+
+test('调用 GitHub API 必须带 User-Agent 头，否则被 GitHub 直接 403', () => {
+  const server = fs.readFileSync(new URL('./server.mjs', import.meta.url), 'utf8');
+  // Workers 的 fetch 不自动补 User-Agent，GitHub REST API 缺这个头一律 403
+  assert.match(server, /'User-Agent': UA/);
+  assert.match(server, /X-GitHub-Api-Version/);
+  assert.match(server, /GitHub API 异常：\$\{resp\.status\}/);
+});
