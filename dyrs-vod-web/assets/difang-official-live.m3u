@@ -145,13 +145,14 @@ http://111.59.24.227:8181/tsfile/live/1013_1.m3u8?authid=0&key=txiptv&playlive=1
 http://ip1.xiaomidadi.cn:8004/pull/gxKimx73f16rgA4w/hls.m3u8
 #EXTINF:-1 tvg-name="江津新闻综合" group-title="地方",重庆江津新闻综合（融媒体）
 http://222.179.155.21:1935/ch1.m3u8
+#EXTINF:-1 tvg-name="江津新闻综合" group-title="地方",重庆江津新闻综合（地方台直链）
+http://222.179.155.21:1935/ch1.m3u8
 #EXTINF:-1 tvg-name="江津经济生活" group-title="地方",重庆江津经济生活（融媒体）
 http://222.179.155.21:1935/ch0.m3u8
 #EXTINF:-1 tvg-name="荣昌综合" group-title="地方",重庆荣昌综合（融媒体）
 http://183.64.181.25:40023/rongchang01.m3u8
-
-# ===== 第二批：jiandantv/IPTV2026 汇总源（2026-12-11 实测通过，分片 ≥100KB） =====
-# 该批为各地融媒体/县级台直链，台名沿用源清单命名；标注"中转"者来自第三方聚合，稳定性弱于官方直链
+#EXTINF:-1 tvg-name="荣昌综合" group-title="地方",重庆荣昌综合（地方台直链）
+http://183.64.181.25:40023/rongchang01.m3u8
 #EXTINF:-1 tvg-name="固镇新闻" group-title="地方",安徽固镇新闻（地方台直链）
 http://www.guzhenm.com:7001/hls/hd-live.m3u8
 #EXTINF:-1 tvg-name="广德生活" group-title="地方",安徽广德生活（官方）
@@ -178,10 +179,6 @@ http://222.179.42.129:8181/hls1.m3u8?zzhongqd
 http://183.64.181.25:40023/rongchang01.m3u8?%E5%85%B3%E6%B3%A8%E5%BE%AE%E4%BF%A1%E5%85%AC%E4%BC%97%E5%8F%B7[%E6%99%B4%E5%9B%AD]
 #EXTINF:-1 tvg-name="涪陵电视台" group-title="地方",重庆涪陵电视台（地方台直链）
 http://183.64.215.48:1002/1.m3u8
-#EXTINF:-1 tvg-name="江津新闻综合" group-title="地方",重庆江津新闻综合（地方台直链）
-http://222.179.155.21:1935/ch1.m3u8
-#EXTINF:-1 tvg-name="荣昌综合" group-title="地方",重庆荣昌综合（地方台直链）
-http://183.64.181.25:40023/rongchang01.m3u8
 #EXTINF:-1 tvg-name="铜梁综合" group-title="地方",重庆铜梁综合（地方台直链）
 http://183.64.174.171:40123/ch1.m3u8?zzhongqd
 #EXTINF:-1 tvg-name="福建新闻" group-title="地方",福建新闻（中转）
@@ -536,12 +533,8 @@ http://l.cztvcloud.com/channels/lantian/SXzhuji3/720p.m3u8
 https://l.cztvcloud.com/channels/lantian/SXzhuji3/720p.m3u8
 #EXTINF:-1 tvg-name="YMG未来" group-title="地方",浙江YMG未来（官方）
 http://l.cztvcloud.com/channels/lantian/SXyuhang3/720p.m3u8?
-
-# 河南（融媒体·大象融媒"云上"平台，2026-12-11 实测通过）
 #EXTINF:-1 tvg-name="睛彩中原" group-title="地方",河南睛彩中原（融媒体·大象融媒）
 http://live.dxhmt.cn:9080/19903718786/854deb36f8db4c9098cad18cc35bd632.m3u8
-
-# 贵州（省台地面频道 · 官方·贵州广电"动静"，腾讯云直播签名链接，2026-12-11 实测通过）
 #EXTINF:-1 tvg-name="贵州公共" group-title="地方",贵州公共频道（官方·贵州广电）
 https://9bwaz8y2.gzstv.com/live/CH02_lo.m3u8?txSecret=80f756f3c8aed56870447743c92fe29e&txTime=6B1BF663
 #EXTINF:-1 tvg-name="贵州影视文艺" group-title="地方",贵州影视文艺频道（官方·贵州广电）
