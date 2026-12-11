@@ -1,5 +1,6 @@
 #EXTM3U
 # 说明（2026-12-11）：CGTN 三条由 0472.org 中转改为 CGTN 官方 CDN 直链（溯源自「星火电视」App 抓流），分片实测 2.7MB/524KB 可下
+# 补充（2026-12-11 第二批）：新增 CCTV-3/4/6/7/12 与 CCTV-4欧洲 等 9 条线路，实测口径 m3u8 可拉 + 末尾分片 ≥100KB；其中 2 条 HTTPS（antik.sk 公共测试流）
 #EXTINF:-1 group-title="央视",CCTV-1
 http://69.30.245.50/live/cctv1.m3u8
 #EXTINF:-1 group-title="央视",CCTV-10
@@ -20,3 +21,21 @@ https://english-livetx.cgtn.com/hls/yypdyyctzb_hd.m3u8
 https://english-livetx.cgtn.com/hls/yypdjlctzb_hd.m3u8
 #EXTINF:-1 group-title="央视",CGTN阿拉伯语
 https://arabic-liveali.cgtn.com/hls/LSveq57bErWLinBnxosqjisZ220802LSTefTAS9zc9mpU08y3np9TH220802cd/playlist.m3u8
+#EXTINF:-1 group-title="央视",CCTV-3
+http://74.91.26.218:82/live/cctv3hd.m3u8
+#EXTINF:-1 group-title="央视",CCTV-12
+http://74.91.26.218:82/live/cctv12hd.m3u8
+#EXTINF:-1 group-title="央视",CCTV-4
+http://222.223.41.27:8888/hls/4/index.m3u8
+#EXTINF:-1 group-title="央视",CCTV-6
+http://222.223.41.27:8888/hls/6/index.m3u8
+#EXTINF:-1 group-title="央视",CCTV-7
+http://222.223.41.27:8888/hls/7/index.m3u8
+#EXTINF:-1 group-title="央视",CCTV-8
+http://222.223.41.27:8888/hls/8/index.m3u8
+#EXTINF:-1 group-title="央视",CCTV-10
+http://222.223.41.27:8888/hls/10/index.m3u8
+#EXTINF:-1 group-title="央视",CCTV-4欧洲
+https://dash2.antik.sk/live/test_cctv_tizen/playlist.m3u8
+#EXTINF:-1 group-title="央视",CGTN阿拉伯语
+https://dash3.antik.sk/live/test_cgtn_arb_tizen/playlist.m3u8

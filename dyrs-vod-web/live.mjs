@@ -201,13 +201,14 @@ export const DEFAULT_LIVE_SOURCES = [
   { name: 'iptv-org-documentary', url: 'https://iptv-org.github.io/iptv/categories/documentary.m3u' },
   { name: 'iptv-org-cn',         url: 'https://iptv-org.github.io/iptv/countries/cn.m3u' },
   // === 全量兜底 ===
-  { name: 'iptv-org-all', url: 'https://iptv-org.github.io/iptv/index.m3u' },
+  // iptv-org-all 已移除：国际台占总量 75%，是每日采集耗时大头；上方 7 个分类精选已覆盖主要需求。
   { name: 'ZBDS',         url: 'https://live.zbds.top/tv/iptv4.m3u' },
 ];
 
 // 已知完全不可用的源：vbskycn（gh-proxy.com 长期 403）、以及其它历史上连续挂掉的源。
 // 这些在 DEFAULT_LIVE_SOURCES 中直接移除，用户显式设置 LIVE_SOURCES 可以覆盖。
 export const DISABLED_LIVE_SOURCES = [
+  { name: 'iptv-org-all', url: 'https://iptv-org.github.io/iptv/index.m3u', reason: '2026-12 移除：国际全量 1.1 万条占采集耗时大头，分类精选（kids/sports/movies 等 7 类 + cn）已覆盖；需要时可在 LIVE_SOURCES 显式加回' },
   { name: 'vbskycn-ghproxy', url: 'https://gh-proxy.com/raw.githubusercontent.com/vbskycn/iptv/refs/heads/master/tv/iptv4.m3u', reason: 'gh-proxy.com 镜像持续 403；已改用 raw.githubusercontent.com 直连（见 vbskycn 默认源）' },
   { name: 'fmml_index', url: 'https://m3u.ibert.me/fmml_index.m3u', reason: '0/40 可达率，host 58.248.112.205 全死' },
   { name: 'ycl_iptv', url: 'https://m3u.ibert.me/ycl_iptv.m3u', reason: '全是 RTSP/UDP 组播，公网不可用' },
