@@ -642,6 +642,7 @@ export class LiveCollector {
     this.persist = typeof persist === 'function' ? persist : null;
     this.snapshot = null;
     this.inflight = null;
+    this.inflightStarted = 0;
     this.retryAfter = 0;
   }
 
@@ -769,7 +770,32 @@ export class LiveCollector {
       if (this.ttl > 0 && now - Date.parse(this.snapshot.updatedAt) < this.ttl) return this.snapshot;
       if (now < this.retryAfter) return { ...this.snapshot, stale: true };
     }
-    if (this.inflight) return this.inflight;
+    if (this.inflight) {
+      // Workers 的 Promise 是请求作用域的：直接 await 别的请求创建的 inflight，
+      // 源请求结束后它永远不会 settle（cross_request_promise_resolution），
+      // 其 finally 也不会执行，inflight 永久卡死，后续请求全部报
+      // 「This promise was created by a request that has since ended」。
+      // 状态可以共享、Promise 不行：用本请求自己的定时器轮询采集结果；
+      // 超过 2 分钟还没结束的 inflight 视为源请求已死，丢弃并重新采集。
+      if (Date.now() - this.inflightStarted > 120000) {
+        this.inflight = null;
+      } else {
+        const waitDeadline = Date.now() + 25000;
+        while (this.inflight && Date.now() < waitDeadline && Date.now() - this.inflightStarted <= 120000) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+        if (this.inflight) {
+          if (Date.now() - this.inflightStarted > 120000) this.inflight = null;
+          else throw new Error('直播源采集中，请稍后重试');
+        }
+        if (!this.inflight) {
+          if (this.snapshot) return this.snapshot;
+          // inflight 正常结束却没有快照 = 采集失败；被丢弃的卡死 inflight 则落到下面重采。
+          if (Date.now() - this.inflightStarted <= 120000) throw new Error('直播源采集失败，请稍后重试');
+        }
+      }
+    }
+    this.inflightStarted = Date.now();
     this.inflight = (async () => {
       // 冷启动先读库内快照：TTL 内直接命中，过期也先留作兜底（采集失败时按 stale 返回）。
       if (!this.snapshot && this.loadPersisted && !skipPersisted) {

@@ -591,6 +591,8 @@ table.docs tr.docs-group td { background: var(--bg-soft); color: var(--text-dim)
 .live-line.bad .live-line-tag { background: rgba(255, 77, 94, .14); color: #ff9aa3; }
 .live-line.unknown .live-line-tag,
 .live-line.checking .live-line-tag { background: rgba(255, 255, 255, .08); color: var(--text-dim); }
+.live-line .live-line-retry { margin-left: 5px; padding: 1px 6px; border-radius: 5px; font-size: 9px; white-space: nowrap; cursor: pointer; background: rgba(255, 196, 77, .16); color: #ffd27a; border: 1px solid rgba(255, 196, 77, .35); }
+.live-line .live-line-retry:hover { background: rgba(255, 196, 77, .3); color: #ffe3a8; }
 .live-list-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-bottom: 1px solid var(--border); }
 
 /* 购买会员页面 */

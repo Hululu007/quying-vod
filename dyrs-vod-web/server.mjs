@@ -1004,6 +1004,12 @@ async function liveSnapshotOrNull() {
   } else {
     const pending = liveCollector.getSnapshot();
     pending.catch(() => {}); // 超时先行返回时，后台失败不能变成 unhandledRejection
+    // 冷启动采集常超过 LIVE_COLD_WAIT_MS：响应先回 collecting 占位，但采集必须继续完成并落库。
+    // 挂进 waitUntil，否则源请求结束后 inflight 永不 settle，后续请求全部报跨请求 Promise 错误。
+    const cfCtx = globalThis.__CF_CTX__;
+    if (cfCtx && typeof cfCtx.waitUntil === 'function') {
+      try { cfCtx.waitUntil(pending.catch(() => {})); } catch {}
+    }
     if (LIVE_COLD_WAIT_MS <= 0) return null;
     let timer = null;
     try {

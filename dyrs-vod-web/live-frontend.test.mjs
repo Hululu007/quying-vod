@@ -94,6 +94,21 @@ test('切台清空上一频道的探测结论，新频道线路先回到检测�
   assert.match(app, /liveState\.probeStart = Date\.now\(\);[\s\S]{0,200}applyLineHealthMarks\(\);/);
 });
 
+test('待确认线路有复探上限：达到上限显示检测失败并提供手动重试，不再无限转圈', () => {
+  assert.match(app, /LIVE_MAX_UNKNOWN/);
+  assert.match(app, /probeStrikes/);
+  // 复探只捞未超上限的 unknown 线路，连续失败到上限后停止自动复探
+  assert.match(app, /liveState\.probeStrikes\[i\] \|\| 0\) < LIVE_MAX_UNKNOWN/);
+  assert.match(app, /'检测失败'/);
+  assert.match(app, /function retryLiveProbe\(/);
+  assert.match(app, /live-line-retry/);
+  // 检测失败不是判死：重试只清单条线路结论，不写 dead、不换台
+  assert.match(app, /retryLiveProbe[\s\S]{0,900}delete liveState\.probeResults\[i\]/);
+  // 切频道/起播都要清零连续失败计数，避免新频道继承旧的失败态
+  assert.match(app, /function selectLiveChannel[\s\S]{0,800}liveState\.probeStrikes = \{\}/);
+  assert.match(styles, /\.live-line-retry/);
+});
+
 test('频道列表刷新不重选当前频道，也不会擅自切到别的节目', () => {
   // 列表重绘后若重新 selectLiveChannel，会重置探测状态并重新起播——
   // 用户看到的现象就是「线路检测结果还没出来，节目又换了一次」。

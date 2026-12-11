@@ -1405,6 +1405,7 @@ function accountCenterCards() {
     health: new Map(), // channel.id → 首线路是否可用（会话内缓存，避免翻页重复探测）
     probeResults: {}, // lineIndex → 线路探测三态：'alive' / 'dead' / 'unknown'；供选线、切线与线路面板标注使用
     probeStart: 0, // 本轮线路探测开始时间：超过 12 秒没结果就不再显示「检测中」
+    probeStrikes: {}, // lineIndex → 连续 unknown 次数：达到上限转「检测失败」，停止自动复探并提供手动重试
     probeTimer: null,
     reprobeTimer: null, // 待确认线路后台周期复探定时器；切频道/停止播放即清除
     autoSwitchTried: new Set(), // 自动换台已试过的频道 id：一轮试完再从头循环
@@ -1910,12 +1911,16 @@ function accountCenterCards() {
 
   // 待确认（unknown）线路后台周期复探：首轮探活常因出口超时 / 5xx 暂时不可达，
   // 每隔一段时间重探一次——探到可用转「可用」、明确失败转「失效」，仍不可达保持待确认；
+  // 连续 LIVE_MAX_UNKNOWN 次不可达后转「检测失败」并停止自动复探，由用户手动重试，
+  // 避免线路永远挂在「待确认」没有结论。检测失败 ≠ 线路已死，不扣分、不打失效标。
   // 切频道或停止播放时由 stopLivePlayback 清除定时器。
   const LIVE_REPROBE_MS = 25000;
+  const LIVE_MAX_UNKNOWN = 3;
 
   async function reprobeUnknown(channel, token) {
     const lines = (channel && channel.lines) || [];
-    const todo = lines.map((_, i) => i).filter((i) => liveState.probeResults[i] === 'unknown');
+    const todo = lines.map((_, i) => i).filter((i) => liveState.probeResults[i] === 'unknown'
+      && (liveState.probeStrikes[i] || 0) < LIVE_MAX_UNKNOWN);
     if (!todo.length) return;
     let cursor = 0;
     const worker = async () => {
@@ -1928,12 +1933,32 @@ function accountCenterCards() {
         // 期间已被首播补齐 / 失败回写 / 切线改掉结论的，不覆盖
         if (liveState.probeResults[i] !== 'unknown') continue;
         liveState.probeResults[i] = st;
+        liveState.probeStrikes[i] = st === 'unknown' ? (liveState.probeStrikes[i] || 0) + 1 : 0;
         if (st === 'alive') noteLiveHealth(lines[i].url, true);
         else if (st === 'dead') noteLiveHealth(lines[i].url, false);
         applyLineHealthMarks();
       }
     };
     await Promise.all([worker(), worker()]).catch(() => {});
+  }
+
+  // 「检测失败」线路的手动重试：清零连续失败计数并立即单线重探，
+  // 结果仍不可达则重新计次，由后台周期复探接管，到上限再次转为检测失败。
+  async function retryLiveProbe(i) {
+    const channel = liveState.current;
+    if (!channel || !channel.lines || !channel.lines[i]) return;
+    const token = liveState.token;
+    liveState.probeStrikes[i] = 0;
+    delete liveState.probeResults[i];
+    liveState.probeStart = Date.now();
+    applyLineHealthMarks();
+    const st = await probeLiveUrl(channel.lines[i].url, 6500).catch(() => 'unknown');
+    if (token !== liveState.token || liveState.current !== channel) return;
+    liveState.probeResults[i] = st;
+    liveState.probeStrikes[i] = st === 'unknown' ? 1 : 0;
+    if (st === 'alive') noteLiveHealth(channel.lines[i].url, true);
+    else if (st === 'dead') noteLiveHealth(channel.lines[i].url, false);
+    applyLineHealthMarks();
   }
 
   function scheduleReprobe(channel, token) {
@@ -1974,6 +1999,7 @@ function accountCenterCards() {
         || (lineWebTier(lines[b].url) - lineWebTier(lines[a].url))
         || (a === start ? -1 : b === start ? 1 : a - b));
     liveState.probeResults = {};
+    liveState.probeStrikes = {};
     liveState.lineOrder = order;
     liveState.probeStart = Date.now();
     // 立刻把线路标回「检测中」：新频道的结论还没出来时不能挂着上一个频道的标签。
@@ -2011,6 +2037,7 @@ function accountCenterCards() {
       liveState.probeResults[i] = st;
       if (st === 'alive') noteLiveHealth(lines[i].url, true);
       else if (st === 'dead') noteLiveHealth(lines[i].url, false);
+      if (st === 'unknown') liveState.probeStrikes[i] = 1;
       // unknown：出口抖动，不写健康分，避免一次探不到就把活线扣分沉底
     });
     applyLineHealthMarks();
@@ -2137,12 +2164,24 @@ function accountCenterCards() {
       } else {
         // 探测窗口内没返回结果的：unknown 是出口不可达，undefined 可能是这条线还没排到探测；
         // 超过 12 秒仍无结果的按「待确认」展示，避免一直转圈。
+        // 连续多次复探仍不可达的转「检测失败」并给出「重试」入口，不再无限期待确认。
         const stale = !liveState.probeStart || Date.now() - liveState.probeStart > 12000;
+        const failed = st === 'unknown' && (liveState.probeStrikes[i] || 0) >= LIVE_MAX_UNKNOWN;
         node.classList.add(st === 'unknown' || (st === undefined && stale) ? 'unknown' : 'checking');
-        const label = st === 'unknown' || (st === undefined && stale) ? '待确认' : '检测中';
+        const label = failed ? '检测失败' : (st === 'unknown' || (st === undefined && stale) ? '待确认' : '检测中');
         if (!tag) { tag = el('span', { class: 'live-line-tag' }, label); node.appendChild(tag); }
         else tag.textContent = label;
-        node.title = st === 'unknown' ? '代理出口暂时不可达，状态待确认' : '正在探测线路…';
+        node.title = failed ? '多次探测均不可达（代理出口连不上源站），点击「重试」重新检测'
+          : st === 'unknown' ? '代理出口暂时不可达，状态待确认' : '正在探测线路…';
+        let retry = node.querySelector('.live-line-retry');
+        if (failed && !retry) {
+          node.appendChild(el('span', {
+            class: 'live-line-retry', title: '重新检测这条线路',
+            onclick: (ev) => { ev.stopPropagation(); retryLiveProbe(i); },
+          }, '重试'));
+        } else if (!failed && retry) {
+          retry.remove();
+        }
       }
     });
   }
@@ -2154,6 +2193,7 @@ function accountCenterCards() {
     // 探测结论按频道隔离：切台先清空，避免沿用上一个频道的「可用/失效」标签，
     // 也避免失败回写时拿旧结论把新频道误判成「全部线路不可用」而误换台。
     liveState.probeResults = {};
+    liveState.probeStrikes = {};
     liveState.probeStart = Date.now();
     liveState.lineOrder = [];
     liveState.current = channel;
