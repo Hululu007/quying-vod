@@ -1485,8 +1485,11 @@ export class PgAdminStore {
   }
 
   async getQrSession(id) {
+    // 走 UPDATE ... RETURNING：Hyperdrive 的查询缓存只缓存 SELECT，
+    // 扫码状态刚被手机端写入，用 SELECT 读会命中 60 秒前的旧快照（一直 waiting）。
     const rows = await this._q(
-      'SELECT id, secret, status, account_id AS "accountId", created_at AS "createdAt", expires_at AS "expiresAt" FROM qr_sessions WHERE id = $1',
+      `UPDATE qr_sessions SET status = status WHERE id = $1
+       RETURNING id, secret, status, account_id AS "accountId", created_at AS "createdAt", expires_at AS "expiresAt"`,
       [str(id, 32)],
     );
     const row = rows[0];
@@ -1515,19 +1518,24 @@ export class PgAdminStore {
 
   // 一次性领取二维码登录 token：取走即删，避免被重复换用。
   async consumeQrToken(id) {
+    // 同样避开查询缓存：用 DELETE ... RETURNING 原子地取走 token。
     const rows = await this._q(
-      'SELECT token, status, expires_at AS "expiresAt" FROM qr_sessions WHERE id = $1',
+      `DELETE FROM qr_sessions WHERE id = $1 AND status = 'confirmed' AND token IS NOT NULL AND expires_at > $2
+       RETURNING token`,
+      [str(id, 32), now()],
+    );
+    if (rows[0] && rows[0].token) return { status: 'confirmed', token: rows[0].token };
+    const left = await this._q(
+      `UPDATE qr_sessions SET status = status WHERE id = $1 RETURNING status, expires_at AS "expiresAt"`,
       [str(id, 32)],
     );
-    const row = rows[0];
+    const row = left[0];
     if (!row) return { status: 'expired', token: null };
     if (Number(row.expiresAt) < now()) {
       await this.pool.query('DELETE FROM qr_sessions WHERE id = $1', [str(id, 32)]);
       return { status: 'expired', token: null };
     }
-    if (row.status !== 'confirmed' || !row.token) return { status: row.status, token: null };
-    await this.pool.query('DELETE FROM qr_sessions WHERE id = $1', [str(id, 32)]);
-    return { status: 'confirmed', token: row.token };
+    return { status: row.status, token: null };
   }
 
   // ---------------- 观看记录 ----------------

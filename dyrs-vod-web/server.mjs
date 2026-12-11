@@ -3279,7 +3279,7 @@ async function handleAccountAuth(req, res, p, url) {
         sendJson(res, 200, { ok: false, status: 'expired', error: '登录信息已领取，请刷新二维码' });
         return true;
       }
-      sendJson(res, 200, { ok: true, status: session.status, expiresAt: session.expiresAt, dbg: { acct: session.accountId || 0, hasTok: !!session.token } });
+      sendJson(res, 200, { ok: true, status: session.status, expiresAt: session.expiresAt });
       return true;
     }
     const qrAct = p.match(/^\/api\/auth\/qr\/(scan|confirm)$/);
