@@ -364,6 +364,32 @@ const SCHEMA = [
    )`,
   'CREATE INDEX IF NOT EXISTS idx_pay_state ON pay_orders (state, created_at)',
   'CREATE INDEX IF NOT EXISTS idx_pay_account ON pay_orders (account_id)',
+  // 扫码登录会话：TV 端生成二维码，手机端扫码确认后由 TV 端换取 token。
+  `CREATE TABLE IF NOT EXISTS qr_sessions (
+     id VARCHAR(32) PRIMARY KEY,
+     secret VARCHAR(64) NOT NULL,
+     status VARCHAR(16) NOT NULL DEFAULT 'waiting',
+     account_id BIGINT,
+     token VARCHAR(64),
+     created_at BIGINT NOT NULL,
+     expires_at BIGINT NOT NULL
+   )`,
+  'CREATE INDEX IF NOT EXISTS idx_qr_expires ON qr_sessions (expires_at)',
+  // 观看记录：按账号 + 影片唯一，跨端同步续播进度。
+  `CREATE TABLE IF NOT EXISTS watch_history (
+     id BIGSERIAL PRIMARY KEY,
+     account_id BIGINT NOT NULL,
+     vod_id VARCHAR(64) NOT NULL,
+     vod_name TEXT NOT NULL DEFAULT '',
+     pic TEXT NOT NULL DEFAULT '',
+     position BIGINT NOT NULL DEFAULT 0,
+     duration BIGINT NOT NULL DEFAULT 0,
+     episode VARCHAR(32) NOT NULL DEFAULT '',
+     site VARCHAR(16) NOT NULL DEFAULT '',
+     updated_at BIGINT NOT NULL,
+     UNIQUE (account_id, vod_id)
+   )`,
+  'CREATE INDEX IF NOT EXISTS idx_history_account ON watch_history (account_id, updated_at DESC)',
 ];
 
 function connectionUrl(env = process.env) {
@@ -1441,9 +1467,118 @@ export class PgAdminStore {
     };
   }
 
-  // 前台账号中心用：列出某账号绑定的授权码。
-  async accountCards(accountId) {
+  // ---------------- 扫码登录会话 ----------------
+
+  async createQrSession({ id, secret, ttlMs } = {}) {
+    const created = now();
+    const expiresAt = created + Math.min(600000, Math.max(60000, Number(ttlMs) || 180000));
+    await this.pool.query(
+      `INSERT INTO qr_sessions (id, secret, status, account_id, created_at, expires_at)
+       VALUES ($1, $2, 'waiting', NULL, $3, $4)`,
+      [str(id, 32), str(secret, 64), created, expiresAt],
+    );
+    await this.pool.query('DELETE FROM qr_sessions WHERE expires_at < $1', [created]);
+    return { id, secret, status: 'waiting', expiresAt };
+  }
+
+  async getQrSession(id) {
     const rows = await this._q(
+      'SELECT id, secret, status, account_id AS "accountId", created_at AS "createdAt", expires_at AS "expiresAt" FROM qr_sessions WHERE id = $1',
+      [str(id, 32)],
+    );
+    const row = rows[0];
+    if (!row) return null;
+    if (Number(row.expiresAt) < now()) return { ...row, status: 'expired' };
+    return row;
+  }
+
+  async markQrScanned(id, accountId) {
+    const result = await this.pool.query(
+      `UPDATE qr_sessions SET status = 'scanned', account_id = $2
+       WHERE id = $1 AND status = 'waiting' AND expires_at > $3`,
+      [str(id, 32), Math.trunc(Number(accountId)), now()],
+    );
+    return result.rowCount > 0;
+  }
+
+  async confirmQrSession(id, accountId, token) {
+    const result = await this.pool.query(
+      `UPDATE qr_sessions SET status = 'confirmed', account_id = $2, token = $3
+       WHERE id = $1 AND account_id = $2 AND status IN ('waiting', 'scanned') AND expires_at > $4`,
+      [str(id, 32), Math.trunc(Number(accountId)), str(token, 64), now()],
+    );
+    return result.rowCount > 0;
+  }
+
+  // 一次性领取二维码登录 token：取走即删，避免被重复换用。
+  async consumeQrToken(id) {
+    const rows = await this._q(
+      'SELECT token, status, expires_at AS "expiresAt" FROM qr_sessions WHERE id = $1',
+      [str(id, 32)],
+    );
+    const row = rows[0];
+    if (!row) return { status: 'expired', token: null };
+    if (Number(row.expiresAt) < now()) {
+      await this.pool.query('DELETE FROM qr_sessions WHERE id = $1', [str(id, 32)]);
+      return { status: 'expired', token: null };
+    }
+    if (row.status !== 'confirmed' || !row.token) return { status: row.status, token: null };
+    await this.pool.query('DELETE FROM qr_sessions WHERE id = $1', [str(id, 32)]);
+    return { status: 'confirmed', token: row.token };
+  }
+
+  // ---------------- 观看记录 ----------------
+
+  async upsertHistory(accountId, item = {}) {
+    const updated = now();
+    await this.pool.query(
+      `INSERT INTO watch_history (account_id, vod_id, vod_name, pic, position, duration, episode, site, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (account_id, vod_id) DO UPDATE SET
+         vod_name = EXCLUDED.vod_name, pic = EXCLUDED.pic, position = EXCLUDED.position,
+         duration = EXCLUDED.duration, episode = EXCLUDED.episode, site = EXCLUDED.site,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        Math.trunc(Number(accountId)),
+        str(item.vodId, 64),
+        str(item.name, 200),
+        str(item.pic, 500),
+        Math.max(0, Math.trunc(Number(item.position) || 0)),
+        Math.max(0, Math.trunc(Number(item.duration) || 0)),
+        str(item.episode, 32),
+        str(item.site, 16),
+        updated,
+      ],
+    );
+    // 每账号最多保留 100 条，超出按更新时间淘汰。
+    await this.pool.query(
+      `DELETE FROM watch_history WHERE account_id = $1 AND id NOT IN (
+         SELECT id FROM watch_history WHERE account_id = $1 ORDER BY updated_at DESC, id DESC LIMIT 100
+       )`,
+      [Math.trunc(Number(accountId))],
+    );
+    return true;
+  }
+
+  async listHistory(accountId, limit = 60) {
+    const rows = await this._q(
+      `SELECT vod_id AS "vodId", vod_name AS name, pic, position, duration, episode, site, updated_at AS "updatedAt"
+       FROM watch_history WHERE account_id = $1 ORDER BY updated_at DESC, id DESC LIMIT $2`,
+      [Math.trunc(Number(accountId)), Math.min(100, Math.max(1, Math.trunc(Number(limit) || 60)))],
+    );
+    return rows;
+  }
+
+  async deleteHistory(accountId, vodId) {
+    const result = await this.pool.query(
+      'DELETE FROM watch_history WHERE account_id = $1 AND vod_id = $2',
+      [Math.trunc(Number(accountId)), str(vodId, 64)],
+    );
+    return result.rowCount > 0;
+  }
+
+  // 前台账号中心用：列出某账号绑定的授权码。
+  async accountCards(accountId) {    const rows = await this._q(
       'SELECT id, code, days, status, note, created_at, account_id FROM card_keys WHERE account_id = $1 ORDER BY id DESC',
       [Math.trunc(Number(accountId))],
     );

@@ -17,6 +17,9 @@ const ADMIN_METHODS = [
   'createCard', 'createPayOrder', 'getPayOrderByPayId', 'getPayOrderByOrderId',
   'getLatestPayOrder', 'markPayOrderPaid',
   'listManualVods', 'saveManualVod', 'deleteManualVod',
+  // 扫码登录与观看记录（SQLite 降级实现同样是白名单内的同步方法）
+  'createQrSession', 'getQrSession', 'markQrScanned', 'confirmQrSession', 'consumeQrToken', '_issueToken',
+  'upsertHistory', 'listHistory', 'deleteHistory',
 ];
 
 function wrapCatalogSync(sqlite) {

@@ -2632,7 +2632,8 @@ async function enforceAuth(req, res, p, url) {
   sendJson(res, 401, {
     ok: false,
     error: token ? '账号已过期或已停用，请重新登录或使用激活码续期' : '需要登录：请先注册或登录账号',
-    code: 401,
+    code: token ? 'not_authorized' : 'login_required',
+    status: 401,
   });
   return false;
 }
@@ -3037,17 +3038,80 @@ async function sendVerificationEmail({ to, username, code, link }) {
   return {};
 }
 
+// 观看记录：跨端同步（手机 / TV）。GET 列表、POST 上报进度、DELETE 删除单条。
+async function handleHistory(req, res, url) {
+  if (!STORES.adminStore) {
+    sendJson(res, 503, { ok: false, error: '账号服务未启用：数据库不可用' });
+    return true;
+  }
+  const method = req.method;
+  // 客户端（App）带自定义头 X-QY-Client 时豁免同源校验：自定义头会触发浏览器预检，跨站无法伪造。
+  if (method !== 'GET' && !sameOrigin(req) && !req.headers['x-qy-client']) {
+    sendJson(res, 403, { ok: false, error: '跨站请求被拒绝' });
+    return true;
+  }
+  const token = extractAuthToken(req, url);
+  const account = token ? await STORES.adminStore.accountFromToken(token) : null;
+  if (!account) {
+    sendJson(res, 401, {
+      ok: false,
+      error: token ? '账号未授权：请重新登录或使用激活码续期' : '暂未登陆账号',
+      code: token ? 'not_authorized' : 'login_required',
+    });
+    return true;
+  }
+  try {
+    if (method === 'GET') {
+      const list = await STORES.adminStore.listHistory(account.id, url.searchParams.get('limit'));
+      sendJson(res, 200, { ok: true, list });
+      return true;
+    }
+    if (method === 'POST') {
+      const body = (await readJsonBody(req)) || {};
+      if (!body.vodId) {
+        sendJson(res, 400, { ok: false, error: '缺少 vodId' });
+        return true;
+      }
+      await STORES.adminStore.upsertHistory(account.id, {
+        vodId: body.vodId,
+        name: body.name,
+        pic: body.pic,
+        position: body.position,
+        duration: body.duration,
+        episode: body.episode,
+        site: body.site,
+      });
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    if (method === 'DELETE') {
+      await STORES.adminStore.deleteHistory(account.id, url.searchParams.get('vodId') || '');
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    sendJson(res, 405, { ok: false, error: 'method not allowed' });
+    return true;
+  } catch (error) {
+    console.warn('[quying] history failed:', error && error.message);
+    sendJson(res, 500, { ok: false, error: '观看记录暂不可用，请稍后重试' });
+    return true;
+  }
+}
+
 // 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期。返回 true 表示已处理。
-// 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期 / 邮箱验证。返回 true 表示已处理。
+// 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期 / 邮箱验证 / 扫码登录。返回 true 表示已处理。
 async function handleAccountAuth(req, res, p, url) {
+  if (p === '/api/history' || p.startsWith('/api/history/')) return handleHistory(req, res, url);
   if (p !== '/api/auth' && !p.startsWith('/api/auth/')) return false;
   if (!STORES.adminStore) {
     sendJson(res, 503, { ok: false, error: '账号服务未启用：数据库不可用' });
     return true;
   }
   const method = req.method;
-  // 令牌端点供 agent 直接调用，不经过浏览器同源页面，因此豁免 Origin 校验。
-  if (method !== 'GET' && !sameOrigin(req) && p !== '/api/auth/token') {
+  // 令牌端点供 agent 直接调用，不经过浏览器同源页面，因此豁免 Origin 校验；
+  // 扫码登录与观看记录由 App（携带自定义头 X-QY-Client）调用，同理豁免。
+  const appEndpoint = /^\/api\/auth\/(qr\/(new|poll|scan|confirm)|login|register|renew|logout|resend-verification)$/.test(p);
+  if (method !== 'GET' && !sameOrigin(req) && p !== '/api/auth/token' && !(appEndpoint && req.headers['x-qy-client'])) {
     sendJson(res, 403, { ok: false, error: '跨站请求被拒绝' });
     return true;
   }
@@ -3182,6 +3246,77 @@ async function handleAccountAuth(req, res, p, url) {
       }
       return true;
     }
+    // ---- 扫码登录：TV 端生成二维码会话，手机端（已登录）扫码确认后 TV 端换取 token ----
+    if (p === '/api/auth/qr/new' && method === 'POST') {
+      const wait = throttleWait(req, 'qrnew', 20);
+      if (wait) { tooManyAttempts(res, wait); return true; }
+      throttleHit(req, 'qrnew', 10 * 60 * 1000);
+      const id = crypto.randomBytes(8).toString('hex');
+      const secret = crypto.randomBytes(16).toString('hex');
+      const session = await STORES.adminStore.createQrSession({ id, secret, ttlMs: 180000 });
+      sendJson(res, 200, { ok: true, id, secret: session.secret, expiresAt: session.expiresAt, ttl: 180000 });
+      return true;
+    }
+    if (p === '/api/auth/qr/poll' && method === 'GET') {
+      const id = String(url.searchParams.get('id') || '');
+      const secret = String(url.searchParams.get('secret') || '');
+      const session = await STORES.adminStore.getQrSession(id);
+      if (!session || session.secret !== secret) {
+        sendJson(res, 200, { ok: false, status: 'expired', error: '二维码已失效，请刷新' });
+        return true;
+      }
+      if (session.status === 'confirmed') {
+        const got = await STORES.adminStore.consumeQrToken(id);
+        if (got.token) {
+          sendJson(res, 200, {
+            ok: true,
+            status: 'confirmed',
+            token: got.token,
+            account: await STORES.adminStore.accountFromToken(got.token),
+          });
+          return true;
+        }
+        sendJson(res, 200, { ok: false, status: 'expired', error: '登录信息已领取，请刷新二维码' });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, status: session.status, expiresAt: session.expiresAt });
+      return true;
+    }
+    const qrAct = p.match(/^\/api\/auth\/qr\/(scan|confirm)$/);
+    if (qrAct && method === 'POST') {
+      const token = extractAuthToken(req, url);
+      const account = token ? await STORES.adminStore.accountFromToken(token) : null;
+      if (!account) {
+        sendJson(res, 401, {
+          ok: false,
+          error: token ? '账号未授权：请重新登录或使用激活码续期' : '暂未登陆账号',
+          code: token ? 'not_authorized' : 'login_required',
+        });
+        return true;
+      }
+      const body = (await readJsonBody(req)) || {};
+      const id = String(body.id || '');
+      const secret = String(body.secret || '');
+      const session = await STORES.adminStore.getQrSession(id);
+      if (!session || session.secret !== secret || session.status === 'expired') {
+        sendJson(res, 404, { ok: false, error: '二维码已失效，请在电视端刷新后重试' });
+        return true;
+      }
+      if (qrAct[1] === 'scan') {
+        await STORES.adminStore.markQrScanned(id, account.id);
+        sendJson(res, 200, { ok: true, status: 'scanned', account });
+        return true;
+      }
+      const issued = await STORES.adminStore._issueToken(account.id, { ua: 'qy-qr-login', ip: meta.ip });
+      const done = await STORES.adminStore.confirmQrSession(id, account.id, issued);
+      if (!done) {
+        sendJson(res, 409, { ok: false, error: '二维码状态已变化，请刷新后重试' });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, status: 'confirmed', account });
+      return true;
+    }
+
     if ((p === '/api/auth/register' || p === '/api/auth/login') && method === 'POST') {
       const bucket = p === '/api/auth/register' ? 'register' : 'accountlogin';
       const wait = throttleWait(req, bucket, p === '/api/auth/register' ? 5 : 10);
