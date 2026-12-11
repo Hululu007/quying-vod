@@ -192,7 +192,7 @@
         try { data = JSON.parse(text); } catch { /* non-json */ }
         if (res.status === 401) {
           openAuthModal('login');
-          throw new Error('请先登录账号');
+          throw new Error('需要授权，未授权不可用：请先登录账号');
         }
         if (!res.ok || (data && data.ok === false)) {
           const msg = (data && data.error) || (data && data.msg) || `HTTP ${res.status}`;
@@ -1100,8 +1100,8 @@
         el('div', { class: 'auth-brand' }, [
           el('span', { class: 'auth-logo' }, [el('img', { src: '/logo.png', alt: '' })]),
           el('div', { class: 'auth-brand-text' }, [
-            el('h3', { class: 'auth-title' }, '趣影账号'),
-            el('p', { class: 'auth-sub' }, tab === 'login' ? '登录后解锁完整片库与直播' : '用激活码注册，验证邮箱后即可登录'),
+            el('h3', { class: 'auth-title' }, '需要授权，未授权不可用'),
+            el('p', { class: 'auth-sub' }, tab === 'login' ? '请登录授权账号，解锁完整片库与直播' : '用激活码注册授权账号，验证邮箱后即可登录'),
           ]),
         ]),
         tabs,
@@ -1423,6 +1423,19 @@ function accountCenterCards() {
     if (node) node.textContent = text;
   }
 
+  // 直播探活/播放走 fetch 与 hls.js，不经过 api()，401 不会自动弹登录框：
+  // 会话过期后所有探测都 401，线路只会一直「待确认」且没有任何授权提示。
+  // 统一在这里清掉过期会话并弹授权框；每轮播放只弹一次，避免重复重建表单。
+  let liveAuthPrompted = false;
+  function noteLiveUnauthorized() {
+    auth = null;
+    updateAuthButton();
+    if (liveAuthPrompted) return;
+    liveAuthPrompted = true;
+    liveStatus('需要授权，未授权不可用：登录状态已失效，请重新登录后继续观看直播');
+    openAuthModal('login');
+  }
+
   function stopLivePlayback() {
     liveState.token += 1;
     clearTimeout(liveState.retryTimer);
@@ -1545,6 +1558,8 @@ function accountCenterCards() {
   // 全线路不可用时自动换台：从当前频道往后找下一个没试过的频道；整轮试完就清空记录重新循环。
   // 用户手动选台会清空 autoSwitchTried，因此手动操作始终优先，不会被自动换台覆盖。
   function switchToNextLiveChannel(channel, message, token) {
+    // 会话已过期：自动换台只会每个台都 401 并反复重建登录表单，直接停下等重新登录。
+    if (!auth) { liveStatus('需要授权，未授权不可用：请先登录账号'); return; }
     const list = liveState.channels || [];
     if (!list.length) {
       liveStatus(`${channel.name} 全部线路暂不可用（${message}）。`);
@@ -1777,6 +1792,12 @@ function accountCenterCards() {
         });
         hls.on(Hls.Events.ERROR, (event, data) => {
           if (!data || !data.fatal || token !== liveState.token || liveState.hls !== hls) return;
+          // 本站代理返回 401 = 会话过期：弹授权框并停止播放，不再逐线重试/换台空转。
+          if (data.response && data.response.code === 401) {
+            stopLivePlayback();
+            noteLiveUnauthorized();
+            return;
+          }
           // 直连阶段被拒（跨域无 CORS / 源站拒绝）：改走本站代理再试一次。
           if (!hasPlayed && retryViaProxy('直连被源站拒绝')) return;
           // 已出画的线路：网络重连额度 4 次、解码恢复额度 3 次；
@@ -1877,6 +1898,8 @@ function accountCenterCards() {
     try {
       const res = await fetch(`/live-proxy.m3u8?url=${encodeURIComponent(url)}`, { signal: controller.signal, cache: 'no-store' });
       if (!res.ok) {
+        // 401 是本站未授权（会话过期/未登录）：弹授权提示，不是线路故障。
+        if (res.status === 401) noteLiveUnauthorized();
         // 5xx/408/429 多为代理或源站临时不可达；401 是本站未授权（未登录），不是线路故障。
         const transient = res.status >= 500 || res.status === 408 || res.status === 429 || res.status === 401;
         return transient ? 'unknown' : 'dead';
@@ -1974,10 +1997,11 @@ function accountCenterCards() {
     if (!channel) return;
     // 直播需登录：未登录直接拦在播放器外，避免探测一圈才发现拿不到清单。
     if (!auth) {
-      liveStatus('登录后才可观看直播，请先登录账号。');
+      liveStatus('直播需要授权，未授权不可用：请先登录账号。');
       openAuthModal('login');
       return;
     }
+    liveAuthPrompted = false; // 新一轮播放允许一次 401 授权提示
     stopLivePlayback();
     const token = liveState.token;
     const lines = channel.lines || [];
@@ -2032,6 +2056,8 @@ function accountCenterCards() {
       Promise.all(directPromises),
     ]);
     if (token !== liveState.token) return;
+    // 探测期间发现会话过期（401 已弹授权框）：不再起播/换线，等重新登录。
+    if (!auth) { liveStatus('需要授权，未授权不可用：请先登录账号'); return; }
     liveState.directResults = directResults;
     settled.forEach(({ i, st }) => {
       liveState.probeResults[i] = st;

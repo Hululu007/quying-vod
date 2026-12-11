@@ -119,6 +119,18 @@ test('频道列表刷新不重选当前频道，也不会擅自切到别的节�
   assert.match(app, /function renderLive\(\)[\s\S]{0,300}liveState\.current = null;/);
 });
 
+test('直播链路 401 统一弹授权：探活/播放器遇 401 清会话并弹登录，不再静默待确认', () => {
+  assert.match(app, /function noteLiveUnauthorized\(/);
+  assert.match(app, /noteLiveUnauthorized\(\)[\s\S]{0,250}openAuthModal\('login'\)/);
+  // 探活 401：提示授权，仍记 unknown（不是线路故障）
+  assert.match(app, /res\.status === 401\) noteLiveUnauthorized\(\)/);
+  // 播放器 fatal 401：停止播放并提示，不再逐线重试
+  assert.match(app, /data\.response && data\.response\.code === 401[\s\S]{0,150}noteLiveUnauthorized/);
+  // 会话过期后不再自动换台空转、反复重建登录表单
+  assert.match(app, /function switchToNextLiveChannel[\s\S]{0,200}!auth/);
+  assert.match(app, /探测期间发现会话过期/);
+});
+
 test('后台 B 层选源按环境能力禁用按钮，不再只弹「环境变量未配置」', () => {
   const admin = fs.readFileSync(new URL('./public/admin.js', import.meta.url), 'utf8');
   const server = fs.readFileSync(new URL('./server.mjs', import.meta.url), 'utf8');
