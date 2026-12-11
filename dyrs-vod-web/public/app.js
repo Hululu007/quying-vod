@@ -64,7 +64,9 @@
   const state = { view: 'home', t: '', year: '', pg: 1, pagesize: 40, q: '', total: 0, pageCount: 1, list: [], loading: false, searching: false, error: '' };
   const bootParams = new URLSearchParams(location.search);
   const playbackFailed = bootParams.get('error') === 'playback';
-  if (playbackFailed) {
+  const authFailed = bootParams.get('error') === 'auth';
+  let authBootPrompted = false;
+  if (playbackFailed || authFailed) {
     bootParams.delete('error');
     const query = bootParams.toString();
     history.replaceState(null, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`);
@@ -191,8 +193,13 @@
         let data = null;
         try { data = JSON.parse(text); } catch { /* non-json */ }
         if (res.status === 401) {
-          openAuthModal('login');
-          throw new Error('需要授权，未授权不可用：请先登录账号');
+          // 授权三态：未登录=暂未登陆账号；已登录但 token 失效/账号到期停用=账号未授权；
+          // 授权有效的账号不会走到这里。wasAuthed 必须在清 auth 之前取。
+          const wasAuthed = Boolean(auth);
+          auth = null;
+          updateAuthButton();
+          openAuthModal('login', wasAuthed ? '账号未授权' : '暂未登陆账号');
+          throw new Error(wasAuthed ? '账号未授权：账号已过期或未开通授权，请重新登录或续期' : '暂未登陆账号：请先登录授权账号');
         }
         if (!res.ok || (data && data.ok === false)) {
           const msg = (data && data.error) || (data && data.msg) || `HTTP ${res.status}`;
@@ -675,6 +682,14 @@
   function renderHome() {
     clear(app);
     if (playbackFailed) app.appendChild(banner('err', '所有播放源暂不可用，已返回首页。'));
+    // 播放入口未授权被跳回首页：按三态弹授权框（未登录 / 账号未授权）。
+    if (authFailed && !authBootPrompted) {
+      authBootPrompted = true;
+      refreshAuth().then((account) => {
+        updateAuthButton();
+        openAuthModal('login', account ? '账号未授权' : '暂未登陆账号');
+      });
+    }
     if (site.notice) app.appendChild(banner('warn', site.notice));
 
     const heroHost = el('div', { id: 'heroCarousel', class: 'hero-carousel' });
@@ -1041,7 +1056,12 @@
           // 只放行 http/https 与同源相对路径：javascript:、data: 经 window.open 会被当脚本执行。
           if (!/^(https?:)?\//i.test(rawUrl)) return;
           const watchUrl = rawUrl.startsWith('/play.m3u8') ? rawUrl.replace('/play.m3u8', '/watch.m3u8') : rawUrl;
-          eps.appendChild(el('span', { class: 'ep', title: watchUrl, onclick: () => window.open(watchUrl, '_blank', 'noopener') }, ep.name));
+          eps.appendChild(el('span', { class: 'ep', title: watchUrl, onclick: () => {
+            // 点播与直播同一套授权：未登录先弹授权；已登录授权有效直接播放，
+            // 会话过期/账号未授权由 401 三态提示接管（服务端浏览器导航会跳回 /?error=auth）。
+            if (!auth) { openAuthModal('login', '暂未登陆账号'); return; }
+            window.open(watchUrl, '_blank', 'noopener');
+          } }, ep.name));
         });
         grp.appendChild(eps);
         playWrap.appendChild(grp);
@@ -1078,10 +1098,11 @@
     return el('label', { class: 'auth-field' }, [el('span', {}, label), input]);
   }
 
-  function openAuthModal(mode = 'login') {
+  function openAuthModal(mode = 'login', notice = '') {
     modal.classList.remove('hidden');
     let tab = mode === 'register' ? 'register' : 'login';
     const err = el('p', { class: 'auth-error' });
+    if (notice) err.textContent = notice;
 
     const build = () => {
       clear(modalCard);
@@ -1428,12 +1449,13 @@ function accountCenterCards() {
   // 统一在这里清掉过期会话并弹授权框；每轮播放只弹一次，避免重复重建表单。
   let liveAuthPrompted = false;
   function noteLiveUnauthorized() {
+    const wasAuthed = Boolean(auth);
     auth = null;
     updateAuthButton();
     if (liveAuthPrompted) return;
     liveAuthPrompted = true;
-    liveStatus('需要授权，未授权不可用：登录状态已失效，请重新登录后继续观看直播');
-    openAuthModal('login');
+    liveStatus(wasAuthed ? '账号未授权：请重新登录或续期后再观看直播' : '暂未登陆账号：直播需要授权，未授权不可用');
+    openAuthModal('login', wasAuthed ? '账号未授权' : '暂未登陆账号');
   }
 
   function stopLivePlayback() {
@@ -1559,7 +1581,7 @@ function accountCenterCards() {
   // 用户手动选台会清空 autoSwitchTried，因此手动操作始终优先，不会被自动换台覆盖。
   function switchToNextLiveChannel(channel, message, token) {
     // 会话已过期：自动换台只会每个台都 401 并反复重建登录表单，直接停下等重新登录。
-    if (!auth) { liveStatus('需要授权，未授权不可用：请先登录账号'); return; }
+    if (!auth) { if (!liveAuthPrompted) liveStatus('暂未登陆账号或账号未授权：请先登录账号'); return; }
     const list = liveState.channels || [];
     if (!list.length) {
       liveStatus(`${channel.name} 全部线路暂不可用（${message}）。`);
@@ -1997,8 +2019,8 @@ function accountCenterCards() {
     if (!channel) return;
     // 直播需登录：未登录直接拦在播放器外，避免探测一圈才发现拿不到清单。
     if (!auth) {
-      liveStatus('直播需要授权，未授权不可用：请先登录账号。');
-      openAuthModal('login');
+      liveStatus('暂未登陆账号：直播需要授权，未授权不可用');
+      openAuthModal('login', '暂未登陆账号');
       return;
     }
     liveAuthPrompted = false; // 新一轮播放允许一次 401 授权提示
@@ -2057,7 +2079,7 @@ function accountCenterCards() {
     ]);
     if (token !== liveState.token) return;
     // 探测期间发现会话过期（401 已弹授权框）：不再起播/换线，等重新登录。
-    if (!auth) { liveStatus('需要授权，未授权不可用：请先登录账号'); return; }
+    if (!auth) { if (!liveAuthPrompted) liveStatus('暂未登陆账号或账号未授权：请先登录账号'); return; }
     liveState.directResults = directResults;
     settled.forEach(({ i, st }) => {
       liveState.probeResults[i] = st;

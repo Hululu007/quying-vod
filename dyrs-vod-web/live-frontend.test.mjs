@@ -121,7 +121,7 @@ test('频道列表刷新不重选当前频道，也不会擅自切到别的节�
 
 test('直播链路 401 统一弹授权：探活/播放器遇 401 清会话并弹登录，不再静默待确认', () => {
   assert.match(app, /function noteLiveUnauthorized\(/);
-  assert.match(app, /noteLiveUnauthorized\(\)[\s\S]{0,250}openAuthModal\('login'\)/);
+  assert.match(app, /noteLiveUnauthorized\(\)[\s\S]{0,400}openAuthModal\('login', wasAuthed/);
   // 探活 401：提示授权，仍记 unknown（不是线路故障）
   assert.match(app, /res\.status === 401\) noteLiveUnauthorized\(\)/);
   // 播放器 fatal 401：停止播放并提示，不再逐线重试
@@ -129,6 +129,18 @@ test('直播链路 401 统一弹授权：探活/播放器遇 401 清会话并弹
   // 会话过期后不再自动换台空转、反复重建登录表单
   assert.match(app, /function switchToNextLiveChannel[\s\S]{0,200}!auth/);
   assert.match(app, /探测期间发现会话过期/);
+});
+
+test('授权三态提示：未登录=暂未登陆账号，登录但失效=账号未授权，授权有效正常播放', () => {
+  // wasAuthed 必须在清 auth 之前取，否则「账号未授权」会被错报成「暂未登陆账号」
+  assert.match(app, /const wasAuthed = Boolean\(auth\);/);
+  assert.match(app, /wasAuthed \? '账号未授权' : '暂未登陆账号'/);
+  assert.match(app, /openAuthModal\(mode = 'login', notice = ''\)/);
+  // 点播剧集点击也有授权闸门：未登录弹授权，已登录直接播放
+  assert.match(app, /if \(!auth\) \{ openAuthModal\('login', '暂未登陆账号'\); return; \}[\s\S]{0,80}window\.open\(watchUrl/);
+  // 浏览器导航被跳回 /?error=auth 时按三态弹窗
+  assert.match(app, /bootParams\.get\('error'\) === 'auth'/);
+  assert.match(app, /account \? '账号未授权' : '暂未登陆账号'/);
 });
 
 test('后台 B 层选源按环境能力禁用按钮，不再只弹「环境变量未配置」', () => {

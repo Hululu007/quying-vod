@@ -76,6 +76,18 @@ test('直播代理入口：未登录 401，带有效 token 放行', async (t) =>
   assert.equal(seg.status, 401);
 });
 
+test('浏览器直接打开播放入口未授权时跳回首页弹授权，API 仍返回 401 JSON', async (t) => {
+  const { requestHandler } = await import('./server.mjs');
+  const server = http.createServer(requestHandler);
+  const port = await listen(server);
+  t.after(() => close(server));
+  const nav = await request(port, '/watch.m3u8?id=cz-1&p=0', { Accept: 'text/html,application/xhtml+xml' });
+  assert.equal(nav.status, 302);
+  assert.equal(nav.headers.location, '/?error=auth');
+  const json = await request(port, '/watch.m3u8?id=cz-1&p=0', { Accept: 'application/json' });
+  assert.equal(json.status, 401);
+});
+
 test('起播前等候选线路全部探完，不用 3 秒乐观起播', () => {
   assert.doesNotMatch(app, /Promise\.race\(\[\s*\n?\s*Promise\.all\(probes\)/);
   assert.doesNotMatch(app, /setTimeout\(resolve, 3000\)/);

@@ -2622,6 +2622,13 @@ async function enforceAuth(req, res, p, url) {
     sendJson(res, 503, { ok: false, error: '授权服务暂时不可用，请稍后重试' });
     return false;
   }
+  // 浏览器新标签页直接打开播放入口时，裸 401 JSON 对用户无意义：
+  // 跳回首页，由前端按三态弹授权框（暂未登陆账号 / 账号未授权）。API/播放器仍返回 401 JSON。
+  if ((p === '/play.m3u8' || p === '/watch.m3u8') && /text\/html/i.test(String(req.headers.accept || ''))) {
+    res.writeHead(302, { Location: '/?error=auth' });
+    res.end();
+    return false;
+  }
   sendJson(res, 401, {
     ok: false,
     error: token ? '账号已过期或已停用，请重新登录或使用激活码续期' : '需要登录：请先注册或登录账号',
