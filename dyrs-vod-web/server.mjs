@@ -945,6 +945,9 @@ async function loadLiveHealth() {
   return liveHealthCache.loading;
 }
 
+// 直播源清单版本：assets/*.m3u、manifest.json 或合并顺序改动后把它 +1，
+// 线上库里的旧快照会被判定过期并立即重采（否则要等 24h TTL 自然过期）。
+const LIVE_SNAPSHOT_TAG = ENV.LIVE_SNAPSHOT_TAG || '2';
 const liveCollector = new LiveCollector({
   sources: LIVE_SOURCES,
   ttl: LIVE_CACHE_TTL_MS,
@@ -959,11 +962,15 @@ const liveCollector = new LiveCollector({
   // 快照落库：冷启动先读库（含过期快照，由 TTL 判断是否需重采），采集成功后写回。
   loadPersisted: async () => {
     if (!STORES.catalogStore || typeof STORES.catalogStore.loadLiveSnapshot !== 'function') return null;
-    return STORES.catalogStore.loadLiveSnapshot();
+    const snapshot = await STORES.catalogStore.loadLiveSnapshot();
+    // 源清单改动后旧快照里的频道/线路已经过时，靠 TTL（24h）等自然过期太慢：
+    // 快照带上 tag，tag 不一致直接丢弃，下一轮请求按最新清单重新采集。
+    if (snapshot && snapshot.sourcesTag !== LIVE_SNAPSHOT_TAG) return null;
+    return snapshot;
   },
   persist: async (snapshot) => {
     if (!STORES.catalogStore || typeof STORES.catalogStore.saveLiveSnapshot !== 'function') return;
-    await STORES.catalogStore.saveLiveSnapshot(snapshot);
+    await STORES.catalogStore.saveLiveSnapshot({ ...snapshot, sourcesTag: LIVE_SNAPSHOT_TAG });
   },
   fetchText: async (target) => {
     const origin = new URL(target).origin;
