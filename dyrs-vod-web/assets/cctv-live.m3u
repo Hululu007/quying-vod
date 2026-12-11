@@ -1,4 +1,5 @@
 #EXTM3U
+# 说明（2026-12-11）：CGTN 三条由 0472.org 中转改为 CGTN 官方 CDN 直链（溯源自「星火电视」App 抓流），分片实测 2.7MB/524KB 可下
 #EXTINF:-1 group-title="央视",CCTV-1
 http://69.30.245.50/live/cctv1.m3u8
 #EXTINF:-1 group-title="央视",CCTV-10
@@ -14,8 +15,8 @@ https://xykt-fix.github.io/Y77.m3u8
 #EXTINF:-1 group-title="央视",CETV1
 http://120.76.248.139/live/bfgd/4200000135.m3u8
 #EXTINF:-1 group-title="央视",CGTN
-https://0472.org/hls/cgtn.m3u8
-#EXTINF:-1 group-title="央视",CGTN
-https://0472.org/hls/cgtnx.m3u8
-#EXTINF:-1 group-title="央视",CGTN
-https://0472.org/hls/cgtna.m3u8
+https://english-livetx.cgtn.com/hls/yypdyyctzb_hd.m3u8
+#EXTINF:-1 group-title="央视",CGTN纪录
+https://english-livetx.cgtn.com/hls/yypdjlctzb_hd.m3u8
+#EXTINF:-1 group-title="央视",CGTN阿拉伯语
+https://arabic-liveali.cgtn.com/hls/LSveq57bErWLinBnxosqjisZ220802LSTefTAS9zc9mpU08y3np9TH220802cd/playlist.m3u8
