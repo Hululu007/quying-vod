@@ -204,6 +204,25 @@
 - 片库缓存（`vods` / `queries`）不从主站搬，由平台侧定时采集逐步追平；直播快照同样由平台侧自行采集（结构含 `sourcesTag`，人工拼接会失效）
 
 ### 环境变量
+
+#### Coze 平台侧部署实例需补齐的环境变量（与主站 Worker secret 对齐）
+| 变量 | 说明 | 来源 |
+|------|------|------|
+| `PAY_KEY` | 支付签名密钥 | 主站 Worker secret / 支付系统后台 |
+| `RESEND_API_KEY` / `RESEND_FROM` | 邮件发送 | 主站 Worker secret / Resend 控制台 |
+| `DNSHE_TOKEN` / `DNSHE_MAILBOX_ID` | DNSHE 邮件（二选一） | 主站 Worker secret / DNSHE 控制台 |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google 一键登录 | 主站 Worker secret / Google Cloud Console |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | GitHub 一键登录 | 主站 Worker secret / GitHub Developer Settings |
+| `FOXCCS_APPID` / `FOXCCS_APPKEY` | 狐狸聚合登录 | u.foxccs.com 申请 |
+| `FOXCCS_TYPES` | 聚合登录启用渠道 | 默认 `qq,wx` |
+| `FOXCCS_BASE` | 聚合登录服务地址 | 默认 `https://u.foxccs.com` |
+| `EMAIL_VERIFY` | 邮箱验证开关 | 平台侧强制 `0`（无发信通道） |
+| `PUBLIC_URL` | 对外域名 | Coze 部署域名 |
+| `SCHEDULED_COLLECT*` | 定时采集节奏 | 已在 `.env.local` 配置 |
+| `COLLECT_TOKEN` | 采集密钥 | 已自动生成并同步入库 |
+
+> ⚠️ 这些变量需在 Coze 平台「环境变量」面板填入真实值后重新部署。预览环境（`run-preview.sh`）不受影响，仍走 SQLite 且 `EMAIL_VERIFY=0`。
+
 - `dyrs-vod-web/.env.example` 是全量清单（入库）；`.env.local` 是实际配置（gitignore，不入库）
 - `run.sh` 启动时自动加载 `$SCRIPT_DIR/.env.local` 或上一级 `.env.local`（已存在的环境变量优先，不被文件覆盖）；`dist/run.sh` 因此能读到项目根的 `.env.local`
 - `run-preview.sh` 不加载 `.env.local`，用 `env -i` 显式传参，保持强制 SQLite

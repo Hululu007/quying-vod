@@ -52,14 +52,35 @@ export async function initStores({ initialPassword, moduleDir, env = process.env
   }
 
   const workers = typeof globalThis.__CF_ENV__ !== 'undefined';
+
   // PostgreSQL 优先；Workers 下这是唯一可用的后端。
-  const { postgresConfigured, createPostgresPool, createWorkersPostgresStores, PgCatalogStore, PgAdminStore } = await import('./pg-store.mjs');
+  let pgAvailable = false;
+  let createWorkersPostgresStores = null;
+  let PgCatalogStore = null;
+  let PgAdminStore = null;
+  let postgresConfigured = () => false;
+  let createPostgresPool = null;
+  if (!workers) {
+    try {
+      const pgMod = await import('./pg-store.mjs');
+      postgresConfigured = pgMod.postgresConfigured;
+      createPostgresPool = pgMod.createPostgresPool;
+      createWorkersPostgresStores = pgMod.createWorkersPostgresStores;
+      PgCatalogStore = pgMod.PgCatalogStore;
+      PgAdminStore = pgMod.PgAdminStore;
+      pgAvailable = true;
+    } catch (e) {
+      console.warn('[quying] pg-store unavailable, falling back to SQLite:', e && e.message);
+      pgAvailable = false;
+    }
+  }
 
   if (workers) {
+    if (!pgAvailable) throw new Error('Workers environment requires pg-store');
     return createWorkersPostgresStores(env, { initialPassword });
   }
 
-  if (postgresConfigured(env)) {
+  if (pgAvailable && postgresConfigured(env)) {
     const pool = createPostgresPool(env);
     const catalogStore = new PgCatalogStore(pool);
     await catalogStore.initSchema();
