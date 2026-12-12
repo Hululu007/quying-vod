@@ -10,9 +10,18 @@ const targetDir = path.join(root, 'public', 'assets');
 
 fs.mkdirSync(targetDir, { recursive: true });
 
-const names = fs.existsSync(sourceDir)
-  ? fs.readdirSync(sourceDir).filter((name) => /\.m3u$/i.test(name)).sort()
+const present = fs.existsSync(sourceDir)
+  ? fs.readdirSync(sourceDir).filter((name) => /\.m3u$/i.test(name))
   : [];
+
+// manifest 决定直播源的优先级：越靠前，其线路越容易成为频道首播线路（服务端每台只留 5 条）。
+// assets/manifest.json 里显式列出的顺序优先保留，未列出的清单再按文件名补齐，避免官方实测清单被旧清单挤掉。
+let listed = [];
+try {
+  const raw = JSON.parse(fs.readFileSync(path.join(sourceDir, 'manifest.json'), 'utf8'));
+  if (Array.isArray(raw)) listed = raw.filter((name) => typeof name === 'string' && present.includes(name));
+} catch {}
+const names = [...new Set([...listed, ...present.slice().sort()])];
 
 for (const name of names) {
   fs.copyFileSync(path.join(sourceDir, name), path.join(targetDir, name));

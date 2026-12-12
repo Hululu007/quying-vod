@@ -85,3 +85,78 @@ test('探活三态：代理不可达记 unknown 不判死，仅全部明确判�
   assert.match(app, /if \(st === 'alive'\) noteLiveHealth/);
   assert.match(app, /else if \(st === 'dead'\) noteLiveHealth/);
 });
+
+test('切台清空上一频道的探测结论，新频道线路先回到检测中', () => {
+  // 渲染线路按钮之前先清空结论：否则新频道会挂着上个频道的「可用/失效」标签，
+  // 失败回写也会拿旧结论把新频道误判成全部线路不可用而误换台。
+  assert.match(app, /function selectLiveChannel[\s\S]{0,700}liveState\.probeResults = \{\}[\s\S]{0,300}liveState\.current = channel;/);
+  // 起播时立刻刷新标记，结果没出来前显示「检测中」而不是空白或旧结论。
+  assert.match(app, /liveState\.probeStart = Date\.now\(\);[\s\S]{0,200}applyLineHealthMarks\(\);/);
+});
+
+test('待确认线路有复探上限：达到上限显示检测失败并提供手动重试，不再无限转圈', () => {
+  assert.match(app, /LIVE_MAX_UNKNOWN/);
+  assert.match(app, /probeStrikes/);
+  // 复探只捞未超上限的 unknown 线路，连续失败到上限后停止自动复探
+  assert.match(app, /liveState\.probeStrikes\[i\] \|\| 0\) < LIVE_MAX_UNKNOWN/);
+  assert.match(app, /'检测失败'/);
+  assert.match(app, /function retryLiveProbe\(/);
+  assert.match(app, /live-line-retry/);
+  // 检测失败不是判死：重试只清单条线路结论，不写 dead、不换台
+  assert.match(app, /retryLiveProbe[\s\S]{0,900}delete liveState\.probeResults\[i\]/);
+  // 切频道/起播都要清零连续失败计数，避免新频道继承旧的失败态
+  assert.match(app, /function selectLiveChannel[\s\S]{0,800}liveState\.probeStrikes = \{\}/);
+  assert.match(styles, /\.live-line-retry/);
+});
+
+test('频道列表刷新不重选当前频道，也不会擅自切到别的节目', () => {
+  // 列表重绘后若重新 selectLiveChannel，会重置探测状态并重新起播——
+  // 用户看到的现象就是「线路检测结果还没出来，节目又换了一次」。
+  assert.doesNotMatch(app, /if \(current\) selectLiveChannel\(current\);/);
+  assert.match(app, /else if \(!liveState\.current && liveState\.channels\[0\]\)/);
+  assert.match(app, /当前频道不在本页[\s\S]{0,120}不擅自切台/);
+  // 重新进入直播页要清掉旧选择，否则列表加载后不会自动起播。
+  assert.match(app, /function renderLive\(\)[\s\S]{0,300}liveState\.current = null;/);
+});
+
+test('直播链路 401 统一弹授权：探活/播放器遇 401 清会话并弹登录，不再静默待确认', () => {
+  assert.match(app, /function noteLiveUnauthorized\(/);
+  assert.match(app, /noteLiveUnauthorized\(\)[\s\S]{0,400}openAuthModal\('login', wasAuthed/);
+  // 探活 401：提示授权，仍记 unknown（不是线路故障）
+  assert.match(app, /res\.status === 401\) noteLiveUnauthorized\(\)/);
+  // 播放器 fatal 401：停止播放并提示，不再逐线重试
+  assert.match(app, /data\.response && data\.response\.code === 401[\s\S]{0,150}noteLiveUnauthorized/);
+  // 会话过期后不再自动换台空转、反复重建登录表单
+  assert.match(app, /function switchToNextLiveChannel[\s\S]{0,200}!auth/);
+  assert.match(app, /探测期间发现会话过期/);
+});
+
+test('授权三态提示：未登录=暂未登陆账号，登录但失效=账号未授权，授权有效正常播放', () => {
+  // wasAuthed 必须在清 auth 之前取，否则「账号未授权」会被错报成「暂未登陆账号」
+  assert.match(app, /const wasAuthed = Boolean\(auth\);/);
+  assert.match(app, /wasAuthed \? '账号未授权' : '暂未登陆账号'/);
+  assert.match(app, /openAuthModal\(mode = 'login', notice = ''\)/);
+  // 点播剧集点击也有授权闸门：未登录弹授权，已登录直接播放
+  assert.match(app, /if \(!auth\) \{ openAuthModal\('login', '暂未登陆账号'\); return; \}[\s\S]{0,80}window\.open\(watchUrl/);
+  // 浏览器导航被跳回 /?error=auth 时按三态弹窗
+  assert.match(app, /bootParams\.get\('error'\) === 'auth'/);
+  assert.match(app, /account \? '账号未授权' : '暂未登陆账号'/);
+});
+
+test('后台 B 层选源按环境能力禁用按钮，不再只弹「环境变量未配置」', () => {
+  const admin = fs.readFileSync(new URL('./public/admin.js', import.meta.url), 'utf8');
+  const server = fs.readFileSync(new URL('./server.mjs', import.meta.url), 'utf8');
+  assert.match(server, /pick: \{[\s\S]{0,160}github: Boolean\(ENV\.GITHUB_TOKEN \|\| ENV\.GITHUB_PAT\)/);
+  assert.match(server, /local: !isWorkers && !ENV\.VERCEL/);
+  assert.match(admin, /livePickGithub[\s\S]{0,600}disabled = true/);
+  assert.match(admin, /livePickLocal[\s\S]{0,600}disabled = true/);
+  assert.match(admin, /livePickHint/);
+});
+
+test('调用 GitHub API 必须带 User-Agent 头，否则被 GitHub 直接 403', () => {
+  const server = fs.readFileSync(new URL('./server.mjs', import.meta.url), 'utf8');
+  // Workers 的 fetch 不自动补 User-Agent，GitHub REST API 缺这个头一律 403
+  assert.match(server, /'User-Agent': UA/);
+  assert.match(server, /X-GitHub-Api-Version/);
+  assert.match(server, /GitHub API 异常：\$\{resp\.status\}/);
+});

@@ -1,5 +1,5 @@
 ## 项目概述
-把厂长资源 `changzhang.tv`（主源，替代原 4K 站 `4kcz.com`）与 `bfzy1–5.tv`（暴风，仅元数据兜底，播放地址自 2026-11 起全站 404）的公开采集接口适配为一个统一的 TVBox / MacCMS 兼容 JSON 片库。服务只读取源站公开接口，不保存影片文件；播放时返回上游直链 m3u8 地址。
+把厂长资源 `changzhang.tv`（主源，替代原 4K 站 `4kcz.com`）与 `bfzy1–5.tv`（暴风，元数据兜底 + 可播直链 `v.fengbao14.com`，2026-11 曾全站 404，2026-12 复测恢复）的公开采集接口适配为一个统一的 TVBox / MacCMS 兼容 JSON 片库。服务只读取源站公开接口，不保存影片文件；播放时返回上游直链 m3u8 地址。
 
 ## 技术栈
 - Node.js 24+；线上运行于 Cloudflare Workers（`nodejs_compat`），内置 `http`/`https`/`fs`/`path` + `node:sqlite`
@@ -45,8 +45,23 @@
 - 每个源总 Deadline 5 秒（`UPSTREAM_TIMEOUT_MS`，默认 5000），超时或异常立即切下一个源
 - ID 约定：厂长 `cz-N`、暴风纯数字；不同源的 ID 不得互传（数字段各自独立，互传会放错片）
 - 分类：厂长 `type_id` 1–5 与我方一级分类一一对应，列表行经 `CZ_LEAF_TO_HEADLINE` 归一；子分类与年份筛选回退暴风
-- 双源播放：仅暴风条目按片名（NFKC/空白规范化全等）+ 年份对位厂长，给出可播的「趣影二线」；厂长条目自身可播，不再跨源对位
+- 双源播放：详情与 `/play.m3u8` 的分组来自同一个 `playGroupsFor()`——「趣影一线」= 条目自身来源，「趣影二线」= 另一采集源对位的同片线路；两源按片名（忽略大小写与空格）+ 年份对位，对位不到就只有一线。剧集序号 `p` 是跨线路的全局连续序号，详情展示与播放解析必须用同一份分组，否则序号错位
 - 全部失败：浏览器文档导航回 `/?error=playback` 并提示“所有播放源暂不可用”；API、TVBox、`/resolve` 返回 HTTP 502 JSON
+- 海报代理：图床冷缓存时首字节常见 3~10 秒，海报回源单独用 `IMAGE_TIMEOUT_MS`（默认 20000），不复用 5 秒的接口 deadline；回源超时/网络错误时 302 让浏览器直接取图床（图床带 24h 缓存且允许跨域），只有图床明确返回 4xx 才回 404
+- 点播媒体跨源 302：媒体 CDN 会把分片跳到另一个 CDN 域名（厂长 `xgplay*.dibgrt.com` → `*.zhuihuidian.icu`），运行时默认只跟随同源跳转，不放行就整条线 502。`fetchVodPlaylist` 与 `/vod-seg`、`/vod-key` 必须传 `redirectAllowed: (next) => vodUrlAllowed(next.toString())`，与直播路径的 `liveUrlAllowed` 一致——跳转目标仍要过公网校验，避免借重定向打内网
+
+## 直播播放策略
+- 账号门槛：`/live-proxy.m3u8`、`/live-seg`（网页端直播代理入口）在 `AUTH_PROTECTED_PATHS` 中，与片库同一套 token 校验；网页用 HttpOnly Cookie `qy_auth` 自动带上。TVBox 走 `/live.m3u`（上游直链），不受影响。前端 `startLivePlayback()` 另有登录闸门：未登录直接提示「登录后才可观看直播」并弹登录框，不做线路探测；探活遇到 401 记为 unknown（未授权不是线路故障）
+- `/api/live/warm` 保持公开：Cloudflare Cron 用 `internalGet` 无凭据调用，保护它会导致定时预热失效
+- 起播策略：候选线路全部探完才起播（6 路并发、最长 6.5s），不做乐观起播；探测三态 `alive` / `dead` / `unknown`（代理 5xx/408/429/超时算 unknown，不算死）
+- 选线优先级：`alive` → `unknown` → 顺序首条；已判死的线路不再重试
+- 直连优先：HTTPS 页面且源站带 CORS（浏览器 `mode:'cors'` 探测通过）时浏览器直连上游，不占本站带宽；否则走同源代理（HTTP 线路在 HTTPS 页面会被混合内容拦截，只能代理）。直连失败自动回落代理重试一次
+- 换台：某频道线路全部用尽时自动切到列表里的下一个频道并循环（`autoSwitchTried` 记录已试频道，一轮试完清空重来）；用户手动选台会清空该记录，自动换台不会覆盖用户选择
+- 探测结论按频道隔离：`selectLiveChannel()` 先清空 `liveState.probeResults` 再渲染线路按钮，新频道的线路在结果出来前显示「检测中」；否则会沿用上一个频道的「可用/失效」标签，失败回写也会拿旧结论把新频道误判成全部线路不可用而误换台
+- 列表刷新不换台：`loadLiveChannels()` 重绘列表后只刷新高亮，不重新 `selectLiveChannel()`（会重置探测状态并重新起播）；当前频道不在本页（分组/分页/搜索词变了）时保持正在播的节目，不擅自切到列表第一个
+- 探活省流量：服务端 `healthAlive` 结论直接采纳，不再为整页频道重复回源探测；用户点开某台仍会重新探活
+- 后台 B 层选源：`/api/admin/live/status` 返回 `pick.github`（有 `GITHUB_TOKEN`）与 `pick.local`（非 Worker/Vercel）两个能力位，后台据此禁用不可用的触发按钮并说明原因，不让用户点了才吃「未配置环境变量」；生产 Worker 上两条路都不可用时靠 `.github/workflows/live-pick.yml` 的定时任务
+- 前端资源版本：`public/index.html` 里 `/app.js?v=...` 的版本串必须随 `public/app.js` 改动一起更新（静态资源 `max-age=86400`，不改版本号用户会一直跑旧代码）
 
 ## 环境变量
 - `DATABASE_URL` / `POSTGRES_URL` / `POSTGRES_URL_NON_POOLING`（或 `PGHOST`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`）：PostgreSQL 连接；线上 Worker 通过 `HYPERDRIVE` 绑定访问 Neon
@@ -55,13 +70,14 @@
 - `CZ_UPSTREAM_HOST`：厂长 API 镜像列表，默认 `https://api.changzhang.tv`（兼容旧变量 `FOURKCZ_UPSTREAM_HOST`）；`CZ_SITE_HOST` 为主站 Referer，默认 `https://changzhang.tv`
 - `VOD_UPSTREAM_HOST`：暴风线路列表，默认 `bfzy1–5.tv`
 - `UPSTREAM_TIMEOUT_MS`：单源总超时，默认 5000
+- `IMAGE_TIMEOUT_MS`：海报回源超时，默认 20000（图床冷缓存首字节慢，不能用接口的 5 秒 deadline）
 - `UPSTREAM_MIN_INTERVAL_MS`：同一主机两次请求的最小间隔，默认 400（防风控）
 - `UPSTREAM_COOLDOWN_MS`：主机失败后的冷却时间，默认 120000（2 分钟）
 - `UPSTREAM_BLOCK_COOLDOWN_MS`：主机被拦截/停运后的冷却时间，默认 900000（15 分钟）
 - `UPSTREAM_LIST_TTL_MS` / `UPSTREAM_DETAIL_TTL_MS`：列表/详情缓存与入库有效期，默认 3600000 / 43200000（60min / 12h）
 - `VOD_PAGE_SIZE`：前台/TVBox 列表每页条数，默认 40（10–100）
 - `ADMIN_PASSWORD`：数据库为空时的初始管理员密码，默认 `admin123`
-- `REQUIRE_CARD`：默认开启（`!== '0'`）。开启后片库列表/详情/搜索/TVBox 配置/播放解析/直播均需有效账号 token；关闭则公开访问
+- `REQUIRE_CARD`：默认开启（`!== '0'`）。开启后片库列表/详情/搜索/TVBox 配置/播放解析/直播均需有效账号 token；关闭则公开访问。网页端直播代理入口（`/live-proxy.m3u8`、`/live-seg`）同样受保护
 - `LEGACY_CARD_AUTH`：默认 `1`，允许旧 `?code=` 卡密过渡访问；存量客户端全部换成 `?token=` 后可设 `0`
 - `AUTH_TOKEN_TTL_DAYS`：账号 token 有效期天数，默认 180
 - `EMAIL_VERIFY`：默认开启；设 `0` 关闭注册邮箱验证（仅本地调试/应急）
@@ -86,7 +102,7 @@
 - `PAY_BASE`：支付系统 Base URL，默认 `https://mpay.loyin.de5.net`。
 - `PAY_NOTIFY_URL`：异步回调地址，默认 `${对外域名}/pay/notify`；支付系统会 GET 该地址，须公网可达，且回调须原样返回文本 `success`。
 - `PAY_RETURN_URL`：支付完成跳转地址，默认 `${对外域名}/pay/return`。
-- `PAY_PRICE_DAYS`：价格到卡密天数映射，如 `10:30,50:180,100:365`；未命中价格默认 30 天。
+- `PAY_PRICE_DAYS`：价格到卡密天数映射，如 `10:30,50:180,100:365`；未命中价格一律拒绝下单（`days=0` 表示永久）。
 
 ## 上游采集节流
 - 每个主机独立排队，同一主机请求间隔不小于 `UPSTREAM_MIN_INTERVAL_MS`，避免并发突发

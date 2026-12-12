@@ -34,8 +34,9 @@
       else if (value != null && value !== false) node.setAttribute(key, value);
     }
     (Array.isArray(children) ? children : [children]).forEach((child) => {
-      if (child == null || child === false) return;
-      node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+      if (child == null || child === false || child === true) return;
+      // 非节点值一律转文本节点：直接 appendChild(数字) 会抛 TypeError，整块渲染中断。
+      node.appendChild(child instanceof Node ? child : document.createTextNode(String(child)));
     });
     return node;
   }
@@ -1039,6 +1040,7 @@ async function renderAccountsTable(host) {
         el('button', { class: 'btn', id: 'livePickGithub', type: 'button' }, '触发 GitHub Actions workflow_dispatch'),
         el('button', { class: 'btn', id: 'livePickLocal', type: 'button' }, '直接跑本机脚本（需国内网络）'),
       ]),
+      el('p', { class: 'desc hidden', id: 'livePickHint' }),
       el('p', { class: 'form-error hidden', id: 'livePickErr' }),
       el('pre', { class: 'live-pick-output hidden', id: 'livePickOutput' }),
     ]);
@@ -1072,6 +1074,26 @@ async function renderAccountsTable(host) {
         snapshotSources.appendChild(el('span', { class: `badge ${s.ok ? 'on' : 'disabled'}` }, `${s.name} ${s.ok ? s.count + '条' : (s.error || '失败')}`));
       }
       if (status.warning) snapshotSources.appendChild(el('span', { class: 'badge disabled' }, status.warning));
+      // B 层触发能力：环境不满足时直接禁用按钮并说明原因，不让用户点了才吃报错
+      const pick = status.pick || {};
+      const ghBtn = document.getElementById('livePickGithub');
+      const localBtn = document.getElementById('livePickLocal');
+      const hint = document.getElementById('livePickHint');
+      const notes = [];
+      if (ghBtn && !pick.github) {
+        ghBtn.disabled = true;
+        ghBtn.title = '服务端未配置 GITHUB_TOKEN';
+        notes.push('当前环境未配置 GITHUB_TOKEN，无法手动触发 workflow；B 层探测由定时任务自动执行。');
+      }
+      if (localBtn && !pick.local) {
+        localBtn.disabled = true;
+        localBtn.title = '当前环境无子进程，无法本机执行';
+        notes.push('当前环境（Worker/Vercel）不支持本机执行脚本。');
+      }
+      if (hint && notes.length) {
+        hint.textContent = notes.join(' ');
+        hint.classList.remove('hidden');
+      }
     }).catch((error) => {
       snapshotText.textContent = `状态读取失败：${error.message}`;
     });
@@ -1134,8 +1156,8 @@ async function renderAccountsTable(host) {
         const res = await api('/api/admin/live/sources', { method: 'POST', body: payload });
         resultEl.classList.remove('hidden');
         resultEl.innerHTML = `
-          <p><strong>导入成功</strong> · 可达 ${res.aliveCount}/${res.totalEntries} 条（未验证 ${res.untestedCount || 0} 条已保留）</p>
-          <p class="desc">死链（${res.deadCount}）已剔除；新源将在下次打开直播页时生效。</p>
+          <p><strong>导入成功</strong> · 可达 ${escapeHtml(String(res.aliveCount))}/${escapeHtml(String(res.totalEntries))} 条（未验证 ${escapeHtml(String(res.untestedCount || 0))} 条已保留）</p>
+          <p class="desc">死链（${escapeHtml(String(res.deadCount))}）已剔除；新源将在下次打开直播页时生效。</p>
           ${(res.alive || []).slice(0, 5).map((a) => `<code>${escapeHtml(a.name)}</code> — ${escapeHtml(String(a.url).slice(0, 60))}`).join('<br>')}
         `;
         await refreshSources();

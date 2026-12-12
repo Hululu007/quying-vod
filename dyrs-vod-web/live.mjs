@@ -201,13 +201,14 @@ export const DEFAULT_LIVE_SOURCES = [
   { name: 'iptv-org-documentary', url: 'https://iptv-org.github.io/iptv/categories/documentary.m3u' },
   { name: 'iptv-org-cn',         url: 'https://iptv-org.github.io/iptv/countries/cn.m3u' },
   // === 全量兜底 ===
-  { name: 'iptv-org-all', url: 'https://iptv-org.github.io/iptv/index.m3u' },
+  // iptv-org-all 已移除：国际台占总量 75%，是每日采集耗时大头；上方 7 个分类精选已覆盖主要需求。
   { name: 'ZBDS',         url: 'https://live.zbds.top/tv/iptv4.m3u' },
 ];
 
 // 已知完全不可用的源：vbskycn（gh-proxy.com 长期 403）、以及其它历史上连续挂掉的源。
 // 这些在 DEFAULT_LIVE_SOURCES 中直接移除，用户显式设置 LIVE_SOURCES 可以覆盖。
 export const DISABLED_LIVE_SOURCES = [
+  { name: 'iptv-org-all', url: 'https://iptv-org.github.io/iptv/index.m3u', reason: '2026-12 移除：国际全量 1.1 万条占采集耗时大头，分类精选（kids/sports/movies 等 7 类 + cn）已覆盖；需要时可在 LIVE_SOURCES 显式加回' },
   { name: 'vbskycn-ghproxy', url: 'https://gh-proxy.com/raw.githubusercontent.com/vbskycn/iptv/refs/heads/master/tv/iptv4.m3u', reason: 'gh-proxy.com 镜像持续 403；已改用 raw.githubusercontent.com 直连（见 vbskycn 默认源）' },
   { name: 'fmml_index', url: 'https://m3u.ibert.me/fmml_index.m3u', reason: '0/40 可达率，host 58.248.112.205 全死' },
   { name: 'ycl_iptv', url: 'https://m3u.ibert.me/ycl_iptv.m3u', reason: '全是 RTSP/UDP 组播，公网不可用' },
@@ -642,6 +643,7 @@ export class LiveCollector {
     this.persist = typeof persist === 'function' ? persist : null;
     this.snapshot = null;
     this.inflight = null;
+    this.inflightStarted = 0;
     this.retryAfter = 0;
   }
 
@@ -769,7 +771,32 @@ export class LiveCollector {
       if (this.ttl > 0 && now - Date.parse(this.snapshot.updatedAt) < this.ttl) return this.snapshot;
       if (now < this.retryAfter) return { ...this.snapshot, stale: true };
     }
-    if (this.inflight) return this.inflight;
+    if (this.inflight) {
+      // Workers 的 Promise 是请求作用域的：直接 await 别的请求创建的 inflight，
+      // 源请求结束后它永远不会 settle（cross_request_promise_resolution），
+      // 其 finally 也不会执行，inflight 永久卡死，后续请求全部报
+      // 「This promise was created by a request that has since ended」。
+      // 状态可以共享、Promise 不行：用本请求自己的定时器轮询采集结果；
+      // 超过 2 分钟还没结束的 inflight 视为源请求已死，丢弃并重新采集。
+      if (Date.now() - this.inflightStarted > 120000) {
+        this.inflight = null;
+      } else {
+        const waitDeadline = Date.now() + 25000;
+        while (this.inflight && Date.now() < waitDeadline && Date.now() - this.inflightStarted <= 120000) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+        if (this.inflight) {
+          if (Date.now() - this.inflightStarted > 120000) this.inflight = null;
+          else throw new Error('直播源采集中，请稍后重试');
+        }
+        if (!this.inflight) {
+          if (this.snapshot) return this.snapshot;
+          // inflight 正常结束却没有快照 = 采集失败；被丢弃的卡死 inflight 则落到下面重采。
+          if (Date.now() - this.inflightStarted <= 120000) throw new Error('直播源采集失败，请稍后重试');
+        }
+      }
+    }
+    this.inflightStarted = Date.now();
     this.inflight = (async () => {
       // 冷启动先读库内快照：TTL 内直接命中，过期也先留作兜底（采集失败时按 stale 返回）。
       if (!this.snapshot && this.loadPersisted && !skipPersisted) {

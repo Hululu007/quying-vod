@@ -119,6 +119,9 @@ const TURNSTILE_SITE_KEY = String(ENV.TURNSTILE_SITE_KEY || '').trim();
 const TURNSTILE_SECRET = String(ENV.TURNSTILE_SECRET || '').trim();
 const TURNSTILE_ON = Boolean(TURNSTILE_SITE_KEY && TURNSTILE_SECRET);
 const UPSTREAM_TIMEOUT_MS = Number(ENV.UPSTREAM_TIMEOUT_MS) || 5000;
+// 海报回源单独放宽：图床冷缓存时首字节常见 3~10 秒，超过默认 5 秒 deadline
+// 会把正常海报判成失败，前端只能显示占位图。
+const IMAGE_TIMEOUT_MS = Number(ENV.IMAGE_TIMEOUT_MS) || 20000;
 const PAGE_SIZE = Math.max(10, Math.min(100, Number(ENV.VOD_PAGE_SIZE) || 40));
 // 账号强制授权：默认开启。外部采集/播放调用必须携带有效账号 token（?token= / X-Auth-Token /
 // Authorization: Bearer / qy_auth Cookie），否则片库列表/详情/搜索/TVBox 配置/播放解析/直播一律 401。
@@ -156,6 +159,8 @@ const AUTH_PROTECTED_PATHS = new Set([
   '/api.php/provide/vod', '/vod',
   '/play.m3u8', '/watch.m3u8', '/resolve',
   '/api/live/groups', '/api/live/channels', '/live.m3u', '/live-mini.m3u',
+  // 网页端直播代理：清单与分片都走本站出口，等同于直播播放入口，必须过账号验证。
+  '/live-proxy.m3u8', '/live-seg',
 ]);
 // Upstream providers cap every page at 20 rows regardless of the limit param.
 const UPSTREAM_PAGE_SIZE = 20;
@@ -400,13 +405,11 @@ function playableGroups(playUrl) {
   return groups;
 }
 
-function rewritePlay(vod, base) {
-  const groups = playableGroups(vod.vod_play_url);
-  if (!groups.length) return { from: '趣影一线', url: '' };
-  const id = encodeURIComponent(String(vod.vod_id || ''));
+function rewritePlayGroups(groups, base, id) {
+  if (!groups || !groups.length) return { from: '', url: '' };
   let seq = 0;
   const urls = groups.map((eps) => eps.map((ep) => {
-    const link = `${base}/play.m3u8?id=${id}&p=${seq}`;
+    const link = `${base}/play.m3u8?id=${encodeURIComponent(String(id || ''))}&p=${seq}`;
     seq += 1;
     return `${ep.name}$${link}`;
   }).join('#'));
@@ -414,7 +417,12 @@ function rewritePlay(vod, base) {
   return { from, url: urls.join('$$$') };
 }
 
-// ---- 双源播放列表：暴风条目对位厂长作趣影二线；厂长条目自身可播，不再跨源对位 ----
+function rewritePlay(vod, base) {
+  const groups = playableGroups(vod.vod_play_url);
+  return groups.length ? rewritePlayGroups(groups, base, vod.vod_id) : { from: '趣影一线', url: '' };
+}
+
+// ---- 双源播放列表：自身源一线 + 跨源对位的同片二线 ----
 const PAIR_TTL_MS = 1800000;
 const pairCache = new Map();
 
@@ -425,9 +433,19 @@ function withTimeout(promise, ms) {
   ]);
 }
 
-function firstGroupUrl(v, base) {
-  const play = rewritePlay(v, base);
-  return play.url ? play.url.split('$$$')[0] : '';
+// 片名归一：忽略大小写与空格（含全角空格），两源的同一部片子常差一个空格。
+function normalizeTitle(name) {
+  return String(name || '').toLowerCase().replace(/[\s\u3000]+/g, '');
+}
+
+// 片名全等 + 年份一致才算同一部片子，避免把同名的不同年份/剧集串到一起。
+function sameTitleAndYear(target, candidate) {
+  const name = normalizeTitle((target && target.vod_name) || '');
+  if (!name) return false;
+  if (normalizeTitle((candidate && candidate.vod_name) || '') !== name) return false;
+  const y1 = (target && target.vod_year) || '';
+  const y2 = (candidate && candidate.vod_year) || '';
+  return !y1 || !y2 || String(y1) === String(y2);
 }
 
 // 暴风条目按「片名全等 + 年份」对位厂长详情（结果缓存 30 分钟），供可播线路与播放解析共用。
@@ -435,7 +453,7 @@ async function czCounterpartRow(v) {
   const id = String((v && v.vod_id) || '');
   if (isCzId(id)) return null;
   const name = String((v && v.vod_name) || '').trim();
-  const want = name.toLowerCase();
+  const want = normalizeTitle(name);
   if (!want) return null;
   const key = `b:${want}:${(v && v.vod_year) || ''}`;
   const hit = pairCache.get(key);
@@ -445,11 +463,18 @@ async function czCounterpartRow(v) {
     for (const [k, item] of pairCache) if (Date.now() - item.at >= PAIR_TTL_MS) pairCache.delete(k);
   }
   let row = null;
-  const sameYear = (it) => !v.vod_year || !it.vod_year || String(it.vod_year) === String(v.vod_year);
   try {
     // ac=detail 搜索本身已带播放地址，能直接用就不再补一次详情请求（少一次超时机会）
     const res = await withTimeout(fetchCzSearch(name, 1, true), 8000);
-    const cand = (res.list || []).find((it) => String(it.vod_name || '').trim().toLowerCase() === want && sameYear(it));
+    let cand = (res.list || []).find((it) => sameTitleAndYear(v, it));
+    if (!cand) {
+      // 上游搜索对带空格的片名匹配不到同一部片子（两源常只差一个空格），去掉空格再搜一次。
+      const tight = name.replace(/[\s\u3000]+/g, '');
+      if (tight && tight !== name) {
+        const res2 = await withTimeout(fetchCzSearch(tight, 1, true), 8000);
+        cand = (res2.list || []).find((it) => sameTitleAndYear(v, it)) || null;
+      }
+    }
     if (cand) {
       if (playableGroups(cand.vod_play_url).length) {
         row = cand;
@@ -463,19 +488,42 @@ async function czCounterpartRow(v) {
   return row;
 }
 
+// 厂长条目按「片名全等 + 年份」对位暴风详情（结果缓存 30 分钟）：暴风侧同样有可播直链，
+// 对位成功后作为二线补上，只有单线路的片子也能多一条备用线路。
+async function bfzyCounterpartRow(v) {
+  const id = String((v && v.vod_id) || '');
+  if (!isCzId(id)) return null;
+  const name = String((v && v.vod_name) || '').trim();
+  if (!name) return null;
+  const key = `c:${normalizeTitle(name)}:${(v && v.vod_year) || ''}`;
+  const hit = pairCache.get(key);
+  if (hit && Date.now() - hit.at < (hit.row ? PAIR_TTL_MS : 60 * 1000)) return hit.row || null;
+  let row = null;
+  try {
+    const res = await withTimeout(fetchBfzySearch(name, 1, true), 8000);
+    row = (res.list || []).find((it) => sameTitleAndYear(v, it) && playableGroups(it.vod_play_url).length) || null;
+  } catch { row = null; }
+  pairCache.set(key, { at: Date.now(), row });
+  return row;
+}
+
+// 一条影片的播放分组：自身源在前，跨源对位的同片在后。
+// 详情展示与 /play.m3u8 的序号解析必须用同一份分组，否则 p 序号会错位。
+async function playGroupsFor(row) {
+  if (!row || typeof row !== 'object') return [];
+  const own = playableGroups(row.vod_play_url);
+  if (String(row.vod_id || '').startsWith('manual-')) return own;
+  const counterpart = isCzId(row.vod_id) ? await bfzyCounterpartRow(row) : await czCounterpartRow(row);
+  const other = counterpart ? playableGroups(counterpart.vod_play_url) : [];
+  return [...own, ...other];
+}
+
 async function withPlaySources(v, base) {
   if (!v || typeof v !== 'object' || String(v.vod_id || '').startsWith('manual-')) return v;
-  const own = firstGroupUrl(v, base);
-  // 厂长条目自身可播，直接用「趣影一线」。
-  if (isCzId(String(v.vod_id || ''))) {
-    return own ? { ...v, __play: { from: '趣影一线', url: own } } : v;
-  }
-  // 暴风自带的播放地址自 2026-11 起全站 404，绝不作为可播线路对外暴露：
-  // 能对位到厂长就整条替换为厂长线路；对位不到则明确置空（前台显示“暂无可解析的播放源”）。
-  const matched = await czCounterpartRow(v);
-  const matchedPlay = matched ? rewritePlay(matched, base) : null;
-  if (matchedPlay && matchedPlay.url) return { ...v, __play: matchedPlay };
-  return { ...v, __play: { from: '', url: '' } };
+  // 自身源 + 跨源对位各占一条线：详情里能看到两条可播线路，播放时按线路切换。
+  const groups = await playGroupsFor(v);
+  const play = rewritePlayGroups(groups, base, v.vod_id);
+  return play.url ? { ...v, __play: play } : { ...v, __play: { from: '', url: '' } };
 }
 
 // Normalise one upstream record into our public shape.
@@ -572,18 +620,31 @@ function upstreamFailure(message, { blocked = false } = {}) {
 
 // ---- Live-stream proxy helpers: serve HTTP live sources under our origin so HTTPS pages can play them ----
 function isPrivateHost(hostname) {
-  const h = String(hostname || '').toLowerCase().trim();
+  // URL 对 IPv6 字面量的 hostname 会保留方括号，先剥掉再判定。
+  const h = String(hostname || '').toLowerCase().trim().replace(/^\[|\]$/g, '');
   if (!h) return true;
   if (/^(localhost|0\.0\.0\.0|broadcasthost|ip6-localhost|ip6-loopback|ip6-none|ip6-allnodes|ip6-allrouters)$/.test(h)) return true;
   const ipv4 = h.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
   if (ipv4) {
     const parts = ipv4[1].split('.').map(Number);
     const [a, b] = parts;
-    if (a === 127 || a === 10) return true;
+    if (a === 127 || a === 10 || a === 0) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 169 && b === 254) return true;
-    if (a === 0) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (!h.includes(':')) return false;
+  // IPv6：回环/未指定、链路本地 fe80::/10、唯一本地 fc00::/7 一律视为内网。
+  if (h === '::' || h === '::1') return true;
+  if (/^fe[89ab]/.test(h) || /^f[cd]/.test(h)) return true;
+  // IPv4 映射地址经 URL 归一化后形如 ::ffff:7f00:1，按内嵌 IPv4 判定，避免绕过上面的 IPv4 检查。
+  const mapped = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mapped) {
+    const hi = parseInt(mapped[1], 16);
+    const lo = parseInt(mapped[2], 16);
+    return isPrivateHost(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
   }
   return false;
 }
@@ -747,6 +808,9 @@ async function fetchVodPlaylist(target, base, secret) {
     timeout: UPSTREAM_TIMEOUT_MS,
     deadline: Date.now() + UPSTREAM_TIMEOUT_MS,
     followRedirects: true,
+    // 媒体 CDN 会 302 到另一个 CDN 域名（厂长分片 xgplay*.dibgrt.com → *.zhuihuidian.icu），
+    // 不跟随就一律 502；但跳转目标仍要过公网校验，避免借重定向打内网。
+    redirectAllowed: (next) => vodUrlAllowed(next.toString()),
   });
   let r = await attempt();
   // 上游 CDN 对 Workers/Serverless 共享出口会偶发限流或抖动，退避后重试一次再判失败。
@@ -881,6 +945,9 @@ async function loadLiveHealth() {
   return liveHealthCache.loading;
 }
 
+// 直播源清单版本：assets/*.m3u、manifest.json 或合并顺序改动后把它 +1，
+// 线上库里的旧快照会被判定过期并立即重采（否则要等 24h TTL 自然过期）。
+const LIVE_SNAPSHOT_TAG = ENV.LIVE_SNAPSHOT_TAG || '2';
 const liveCollector = new LiveCollector({
   sources: LIVE_SOURCES,
   ttl: LIVE_CACHE_TTL_MS,
@@ -895,11 +962,15 @@ const liveCollector = new LiveCollector({
   // 快照落库：冷启动先读库（含过期快照，由 TTL 判断是否需重采），采集成功后写回。
   loadPersisted: async () => {
     if (!STORES.catalogStore || typeof STORES.catalogStore.loadLiveSnapshot !== 'function') return null;
-    return STORES.catalogStore.loadLiveSnapshot();
+    const snapshot = await STORES.catalogStore.loadLiveSnapshot();
+    // 源清单改动后旧快照里的频道/线路已经过时，靠 TTL（24h）等自然过期太慢：
+    // 快照带上 tag，tag 不一致直接丢弃，下一轮请求按最新清单重新采集。
+    if (snapshot && snapshot.sourcesTag !== LIVE_SNAPSHOT_TAG) return null;
+    return snapshot;
   },
   persist: async (snapshot) => {
     if (!STORES.catalogStore || typeof STORES.catalogStore.saveLiveSnapshot !== 'function') return;
-    await STORES.catalogStore.saveLiveSnapshot(snapshot);
+    await STORES.catalogStore.saveLiveSnapshot({ ...snapshot, sourcesTag: LIVE_SNAPSHOT_TAG });
   },
   fetchText: async (target) => {
     const origin = new URL(target).origin;
@@ -933,6 +1004,12 @@ async function liveSnapshotOrNull() {
   } else {
     const pending = liveCollector.getSnapshot();
     pending.catch(() => {}); // 超时先行返回时，后台失败不能变成 unhandledRejection
+    // 冷启动采集常超过 LIVE_COLD_WAIT_MS：响应先回 collecting 占位，但采集必须继续完成并落库。
+    // 挂进 waitUntil，否则源请求结束后 inflight 永不 settle，后续请求全部报跨请求 Promise 错误。
+    const cfCtx = globalThis.__CF_CTX__;
+    if (cfCtx && typeof cfCtx.waitUntil === 'function') {
+      try { cfCtx.waitUntil(pending.catch(() => {})); } catch {}
+    }
     if (LIVE_COLD_WAIT_MS <= 0) return null;
     let timer = null;
     try {
@@ -2119,13 +2196,8 @@ async function resolvePlayback(id, seq, refresh = false) {
 async function refreshPlayback(key, id, seq) {
   const row = await detailForPlay(id);
   // 厂长/暴风均为直链媒体（m3u8），无需回放页 HTML 解析。
-  let episodes = row ? playableGroups(row.vod_play_url).flat() : [];
-  // 暴风自身播放地址自 2026-11 起全站 404：解析时改用对位到的厂长剧集（按同集序号）；
-  // 对位不到就明确报「暂无线路」，不再去请求已失效的暴风地址。
-  if (row && !isCzId(id)) {
-    const matched = await czCounterpartRow(row);
-    episodes = matched ? playableGroups(matched.vod_play_url).flat() : [];
-  }
+  // 分组顺序与详情展示一致（自身源在前、跨源对位在后），p 序号才不会错位。
+  const episodes = (await playGroupsFor(row)).flat();
   const ep = episodes[seq];
   if (!ep) {
     const error = new Error(isCzId(id) ? 'episode not found' : '该影片暂无可播线路');
@@ -2176,6 +2248,7 @@ function serveFile(res, filePath, versioned = false) {
 
 async function fetchImage(target) {
   return httpGetText(target, {
+    timeout: IMAGE_TIMEOUT_MS,
     headers: { 'User-Agent': UA, Accept: 'image/*,*/*', 'Accept-Encoding': 'identity' },
   });
 }
@@ -2549,10 +2622,18 @@ async function enforceAuth(req, res, p, url) {
     sendJson(res, 503, { ok: false, error: '授权服务暂时不可用，请稍后重试' });
     return false;
   }
+  // 浏览器新标签页直接打开播放入口时，裸 401 JSON 对用户无意义：
+  // 跳回首页，由前端按三态弹授权框（暂未登陆账号 / 账号未授权）。API/播放器仍返回 401 JSON。
+  if ((p === '/play.m3u8' || p === '/watch.m3u8') && /text\/html/i.test(String(req.headers.accept || ''))) {
+    res.writeHead(302, { Location: '/?error=auth' });
+    res.end();
+    return false;
+  }
   sendJson(res, 401, {
     ok: false,
     error: token ? '账号已过期或已停用，请重新登录或使用激活码续期' : '需要登录：请先注册或登录账号',
-    code: 401,
+    code: token ? 'not_authorized' : 'login_required',
+    status: 401,
   });
   return false;
 }
@@ -2965,17 +3046,80 @@ async function sendVerificationEmail({ to, username, code, link }) {
   return {};
 }
 
+// 观看记录：跨端同步（手机 / TV）。GET 列表、POST 上报进度、DELETE 删除单条。
+async function handleHistory(req, res, url) {
+  if (!STORES.adminStore) {
+    sendJson(res, 503, { ok: false, error: '账号服务未启用：数据库不可用' });
+    return true;
+  }
+  const method = req.method;
+  // 客户端（App）带自定义头 X-QY-Client 时豁免同源校验：自定义头会触发浏览器预检，跨站无法伪造。
+  if (method !== 'GET' && !sameOrigin(req) && !req.headers['x-qy-client']) {
+    sendJson(res, 403, { ok: false, error: '跨站请求被拒绝' });
+    return true;
+  }
+  const token = extractAuthToken(req, url);
+  const account = token ? await STORES.adminStore.accountFromToken(token) : null;
+  if (!account) {
+    sendJson(res, 401, {
+      ok: false,
+      error: token ? '账号未授权：请重新登录或使用激活码续期' : '暂未登陆账号',
+      code: token ? 'not_authorized' : 'login_required',
+    });
+    return true;
+  }
+  try {
+    if (method === 'GET') {
+      const list = await STORES.adminStore.listHistory(account.id, url.searchParams.get('limit'));
+      sendJson(res, 200, { ok: true, list });
+      return true;
+    }
+    if (method === 'POST') {
+      const body = (await readJsonBody(req)) || {};
+      if (!body.vodId) {
+        sendJson(res, 400, { ok: false, error: '缺少 vodId' });
+        return true;
+      }
+      await STORES.adminStore.upsertHistory(account.id, {
+        vodId: body.vodId,
+        name: body.name,
+        pic: body.pic,
+        position: body.position,
+        duration: body.duration,
+        episode: body.episode,
+        site: body.site,
+      });
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    if (method === 'DELETE') {
+      await STORES.adminStore.deleteHistory(account.id, url.searchParams.get('vodId') || '');
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    sendJson(res, 405, { ok: false, error: 'method not allowed' });
+    return true;
+  } catch (error) {
+    console.warn('[quying] history failed:', error && error.message);
+    sendJson(res, 500, { ok: false, error: '观看记录暂不可用，请稍后重试' });
+    return true;
+  }
+}
+
 // 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期。返回 true 表示已处理。
-// 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期 / 邮箱验证。返回 true 表示已处理。
+// 账号接口：注册 / 登录 / 登出 / 当前账号 / 续期 / 邮箱验证 / 扫码登录。返回 true 表示已处理。
 async function handleAccountAuth(req, res, p, url) {
+  if (p === '/api/history' || p.startsWith('/api/history/')) return handleHistory(req, res, url);
   if (p !== '/api/auth' && !p.startsWith('/api/auth/')) return false;
   if (!STORES.adminStore) {
     sendJson(res, 503, { ok: false, error: '账号服务未启用：数据库不可用' });
     return true;
   }
   const method = req.method;
-  // 令牌端点供 agent 直接调用，不经过浏览器同源页面，因此豁免 Origin 校验。
-  if (method !== 'GET' && !sameOrigin(req) && p !== '/api/auth/token') {
+  // 令牌端点供 agent 直接调用，不经过浏览器同源页面，因此豁免 Origin 校验；
+  // 扫码登录与观看记录由 App（携带自定义头 X-QY-Client）调用，同理豁免。
+  const appEndpoint = /^\/api\/auth\/(qr\/(new|poll|scan|confirm)|login|register|renew|logout|resend-verification)$/.test(p);
+  if (method !== 'GET' && !sameOrigin(req) && p !== '/api/auth/token' && !(appEndpoint && req.headers['x-qy-client'])) {
     sendJson(res, 403, { ok: false, error: '跨站请求被拒绝' });
     return true;
   }
@@ -3013,7 +3157,17 @@ async function handleAccountAuth(req, res, p, url) {
     if (p === '/api/auth/me' && method === 'GET') {
       const token = extractAuthToken(req, url);
       const account = token ? await STORES.adminStore.accountFromToken(token) : null;
-      if (!account) { sendJson(res, 401, { ok: false, error: '未登录' }); return true; }
+      if (!account) {
+        // 三态：没带 token 或 token 已失效 → 未登录；token 仍在但账号被停用/到期 → 未授权
+        const known = token ? await STORES.adminStore.tokenStatus(token) : 'none';
+        sendJson(res, 401, {
+          ok: false,
+          error: known === 'known' ? '账号未授权' : '暂未登陆账号',
+          code: known === 'known' ? 'not_authorized' : 'login_required',
+          status: 401,
+        });
+        return true;
+      }
       const cards = await STORES.adminStore.accountCards(account.id);
       sendJson(res, 200, { ok: true, account, cards, token });
       return true;
@@ -3110,6 +3264,77 @@ async function handleAccountAuth(req, res, p, url) {
       }
       return true;
     }
+    // ---- 扫码登录：TV 端生成二维码会话，手机端（已登录）扫码确认后 TV 端换取 token ----
+    if (p === '/api/auth/qr/new' && method === 'POST') {
+      const wait = throttleWait(req, 'qrnew', 20);
+      if (wait) { tooManyAttempts(res, wait); return true; }
+      throttleHit(req, 'qrnew', 10 * 60 * 1000);
+      const id = crypto.randomBytes(8).toString('hex');
+      const secret = crypto.randomBytes(16).toString('hex');
+      const session = await STORES.adminStore.createQrSession({ id, secret, ttlMs: 180000 });
+      sendJson(res, 200, { ok: true, id, secret: session.secret, expiresAt: session.expiresAt, ttl: 180000 });
+      return true;
+    }
+    if (p === '/api/auth/qr/poll' && method === 'GET') {
+      const id = String(url.searchParams.get('id') || '');
+      const secret = String(url.searchParams.get('secret') || '');
+      const session = await STORES.adminStore.getQrSession(id);
+      if (!session || session.secret !== secret) {
+        sendJson(res, 200, { ok: false, status: 'expired', error: '二维码已失效，请刷新' });
+        return true;
+      }
+      if (session.status === 'confirmed') {
+        const got = await STORES.adminStore.consumeQrToken(id);
+        if (got.token) {
+          sendJson(res, 200, {
+            ok: true,
+            status: 'confirmed',
+            token: got.token,
+            account: await STORES.adminStore.accountFromToken(got.token),
+          });
+          return true;
+        }
+        sendJson(res, 200, { ok: false, status: 'expired', error: '登录信息已领取，请刷新二维码' });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, status: session.status, expiresAt: session.expiresAt });
+      return true;
+    }
+    const qrAct = p.match(/^\/api\/auth\/qr\/(scan|confirm)$/);
+    if (qrAct && method === 'POST') {
+      const token = extractAuthToken(req, url);
+      const account = token ? await STORES.adminStore.accountFromToken(token) : null;
+      if (!account) {
+        sendJson(res, 401, {
+          ok: false,
+          error: token ? '账号未授权：请重新登录或使用激活码续期' : '暂未登陆账号',
+          code: token ? 'not_authorized' : 'login_required',
+        });
+        return true;
+      }
+      const body = (await readJsonBody(req)) || {};
+      const id = String(body.id || '');
+      const secret = String(body.secret || '');
+      const session = await STORES.adminStore.getQrSession(id);
+      if (!session || session.secret !== secret || session.status === 'expired') {
+        sendJson(res, 404, { ok: false, error: '二维码已失效，请在电视端刷新后重试' });
+        return true;
+      }
+      if (qrAct[1] === 'scan') {
+        await STORES.adminStore.markQrScanned(id, account.id);
+        sendJson(res, 200, { ok: true, status: 'scanned', account });
+        return true;
+      }
+      const issued = await STORES.adminStore._issueToken(account.id, { ua: 'qy-qr-login', ip: meta.ip });
+      const done = await STORES.adminStore.confirmQrSession(id, account.id, issued);
+      if (!done) {
+        sendJson(res, 409, { ok: false, error: '二维码状态已变化，请刷新后重试' });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, status: 'confirmed', account });
+      return true;
+    }
+
     if ((p === '/api/auth/register' || p === '/api/auth/login') && method === 'POST') {
       const bucket = p === '/api/auth/register' ? 'register' : 'accountlogin';
       const wait = throttleWait(req, bucket, p === '/api/auth/register' ? 5 : 10);
@@ -3551,6 +3776,12 @@ async function handleAdmin(req, res, p, url) {
           }
           : null,
         list,
+        // B 层选源的两条触发路径各需要不同的运行环境/凭据，前端据此禁用按钮并说明原因，
+        // 避免点了才弹出「未配置环境变量」。
+        pick: {
+          github: Boolean(ENV.GITHUB_TOKEN || ENV.GITHUB_PAT),
+          local: !isWorkers && !ENV.VERCEL,
+        },
       };
       if (!dbAvailable) out.warning = '后台未启用：数据库不可用（DISABLE_DB=1 或 SQLite/pg 初始化失败）';
       sendJson(res, 200, out);
@@ -3685,7 +3916,7 @@ async function handleAdmin(req, res, p, url) {
       if (body.run_now) {
         // 本地/自有 Node 进程直接跑；Vercel / Worker 上没有 tools 目录或不允许子进程时给出明确提示
         if (isWorkers || ENV.VERCEL) {
-          sendJson(res, 400, { ok: false, error: '当前运行环境不支持本机执行，请改用 GitHub Actions 触发' });
+          sendJson(res, 400, { ok: false, error: '当前运行环境不支持本机执行（Worker/Vercel 无子进程），请改用 GitHub Actions 触发' });
           return;
         }
         try {
@@ -3705,22 +3936,46 @@ async function handleAdmin(req, res, p, url) {
         return;
       }
       // GitHub Actions 路线（owner/repo 需为完整名，如 ly194589/quying-vod）
-      const token = ENV.GITHUB_TOKEN || ENV.GITHUB_PAT;
+      // trim 掉首尾空白：控制台粘贴很容易带上换行或空格，GitHub 会当成无效凭据报 401
+      const token = String(ENV.GITHUB_TOKEN || ENV.GITHUB_PAT || '').trim();
       const repo = String(ENV.GITHUB_REPO || 'ly194589/quying-vod').replace(/^\/+|\/+$/g, '');
-      if (!token) { sendJson(res, 400, { ok: false, error: '未配置 GITHUB_TOKEN 环境变量' }); return; }
-      try {
-        const repoResp = await fetch(`https://api.github.com/repos/${repo}`, {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
+      if (!token) {
+        sendJson(res, 400, {
+          ok: false,
+          error: '服务端未配置 GITHUB_TOKEN，无法手动触发 workflow；B 层探测由仓库内定时任务自动执行（.github/workflows/live-pick.yml）',
         });
-        if (!repoResp.ok) throw new Error(`GitHub API 异常：${repoResp.status}`);
+        return;
+      }
+      // GitHub API 强制要求 User-Agent 头，Workers 的 fetch 不会自动补，缺失会被直接 403 拒绝
+      const ghHeaders = (extra) => ({
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': UA,
+        ...(extra || {}),
+      });
+      // 把 GitHub 返回的说明带出来，403/401 不再只剩一个状态码
+      const ghErrorText = async (resp) => {
+        let detail = '';
+        try { detail = String((await resp.json())?.message || '').trim(); } catch { detail = ''; }
+        if (resp.status === 401) detail = `${detail}（密钥内容与 GitHub 令牌不一致：请在 Cloudflare 重新粘贴一次该令牌，或确认令牌未被撤销/轮换）`;
+        return `GitHub API 异常：${resp.status}${detail ? ` ${detail}` : ''}`;
+      };
+      try {
+        const repoResp = await fetch(`https://api.github.com/repos/${repo}`, { headers: ghHeaders() });
+        if (!repoResp.ok) throw new Error(await ghErrorText(repoResp));
         const repoJson = await repoResp.json();
         const owner = repoJson.owner?.login || repo.split('/')[0];
         const dispatch = await fetch(`https://api.github.com/repos/${owner}/${repoJson.name}/actions/workflows/live-pick.yml/dispatches`, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+          headers: ghHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ ref: 'main', inputs: { group: actionGroup } }),
         });
-        sendJson(res, dispatch.ok ? 200 : 502, { ok: dispatch.ok, status: dispatch.status });
+        if (!dispatch.ok) {
+          sendJson(res, 502, { ok: false, status: dispatch.status, error: await ghErrorText(dispatch) });
+          return;
+        }
+        sendJson(res, 200, { ok: true, status: dispatch.status });
       } catch (error) {
         sendJson(res, 500, { ok: false, error: String((error && error.message) || error) });
       }
@@ -3864,6 +4119,7 @@ async function handleRequest(req, res) {
 
   // 按价格换算卡密天数。可通过 PAY_PRICE_DAYS 覆盖，如 "10:30,50:180,100:365"。
   // days === 0 表示永久；注意 0 是合法值，不能用真值判断。
+  // 价格不在表内时返回 null，由调用方拒绝下单——不能给任意金额兜底 30 天。
   function resolvePayDays(price) {
     const map = { '0.01': 1, '4.9': 30, '9.9': 90, '29': 365, '109': 0 };
     const n = Number(price);
@@ -3874,7 +4130,7 @@ async function handleRequest(req, res) {
       if (!p) continue;
       if (p === key || (Number.isFinite(n) && Number(p) === n)) return Number(d) || 0;
     }
-    return 30;
+    return null;
   }
 
   const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -3917,6 +4173,9 @@ async function handleRequest(req, res) {
     const price = String(body.price || '').trim();
     const param = String(body.param || '').trim();
     if (!payId || !price) { sendJson(res, 400, { ok: false, error: 'payId and price are required' }); return; }
+    // 先换算天数：未知价格直接拒绝，避免已经向网关建单才发现金额换不到天数。
+    const days = resolvePayDays(price);
+    if (days === null) { sendJson(res, 400, { ok: false, error: '价格不在套餐列表中' }); return; }
     if (!payMerchantKey || !payMerchantSecret) {
       sendJson(res, 500, { ok: false, error: '支付配置缺失（PAY_KEY / PAY_SECRET）' });
       return;
@@ -3962,7 +4221,6 @@ async function handleRequest(req, res) {
     } catch { sendJson(res, 502, { ok: false, error: '支付下单失败' }); return; }
     if (!payUrl || !orderId) { sendJson(res, 502, { ok: false, error: '支付下单失败' }); return; }
     try {
-      const days = resolvePayDays(price);
       await STORES.adminStore.createPayOrder({ payId, orderId, type, price, param, notifyUrl, returnUrl, accountId: account.id, days });
     } catch { sendJson(res, 500, { ok: false, error: '订单入库失败' }); return; }
     sendJson(res, 200, { ok: true, data: { payUrl, orderId, qrUrl } });
@@ -3984,7 +4242,11 @@ async function handleRequest(req, res) {
       payMerchantSecret,
       mpayCanonical('POST', url.pathname, url.searchParams, timestamp, nonce, mpaySha256Hex(rawBody)),
     );
-    if (expectSign !== signature) { writeBody(res, 401, {}, Buffer.from('fail')); return; }
+    // 常量时间比较，避免按字节逐位泄露签名；timingSafeEqual 要求等长，先限定为 64 位 hex。
+    const givenSig = signature.toLowerCase();
+    const signatureOk = /^[0-9a-f]{64}$/.test(givenSig)
+      && crypto.timingSafeEqual(Buffer.from(expectSign, 'utf8'), Buffer.from(givenSig, 'utf8'));
+    if (!signatureOk) { writeBody(res, 401, {}, Buffer.from('fail')); return; }
     let payload = null;
     try { payload = JSON.parse(rawBody); } catch { payload = null; }
     if (!payload) { writeBody(res, 400, {}, Buffer.from('fail')); return; }
@@ -4412,6 +4674,13 @@ async function handleRequest(req, res) {
     const r = await fetchImage(parsed.toString());
     const ct = (r.headers && r.headers['content-type']) || '';
     if (r.error || r.status < 200 || r.status >= 300 || !ct.startsWith('image/')) {
+      // 回源超时/网络错误：图床允许跨域且自带 24h 缓存，改让浏览器直接取图床，
+      // 浏览器端没有本服务的上游 deadline，能把慢图等出来。
+      if (r.error || r.status === 0) {
+        res.writeHead(302, { Location: parsed.toString(), 'Cache-Control': 'public, max-age=60' });
+        res.end();
+        return;
+      }
       sendJson(res, 404, { ok: false, error: 'image unavailable' });
       return;
     }
@@ -4509,7 +4778,8 @@ async function handleRequest(req, res) {
               deadline: Date.now() + LIVE_FETCH_TIMEOUT_MS,
               followRedirects: true,
               // 直播清单经常 302 跳签名 CDN 地址；不跟随的话这类线路一律误判不可播。
-              redirectAllowed: () => true,
+              // 但跳转目标同样要过 liveUrlAllowed：否则白名单源 302 到内网地址就能绕过入口校验打内网。
+              redirectAllowed: (next) => liveUrlAllowed(next.toString()),
             });
             if (r.error || r.status < 200 || r.status >= 300) return { error: r.error || `HTTP ${r.status}` };
             const text = (r.body || Buffer.alloc(0)).toString('utf8');
@@ -4672,6 +4942,7 @@ async function handleRequest(req, res) {
       timeout: 20000,
       deadline: Date.now() + 20000,
       followRedirects: true,
+      redirectAllowed: (next) => vodUrlAllowed(next.toString()),
     });
     if (r.error || r.status < 200 || r.status >= 300) {
       // 部分媒体 CDN 会对同一出口 IP 的高频取流直接 403/429（如 super.ffzy-online*.com）。

@@ -9,7 +9,7 @@ const ADMIN_METHODS = [
   'listAds', 'publicAds', 'createAd', 'updateAd', 'deleteAd',
   'generateCards', 'listCards', 'exportCards', 'setCardStatus', 'deleteCard',
   'verifyCard', 'overview',
-  'registerAccount', 'loginAccount', 'loginOAuthAccount', 'renewAccount', 'accountFromToken', 'destroyAuthToken',
+  'registerAccount', 'loginAccount', 'loginOAuthAccount', 'renewAccount', 'accountFromToken', 'tokenStatus', 'destroyAuthToken',
   'getAccount', 'listAccounts', 'createAccount', 'updateAccount', 'deleteAccount', 'exportAccounts',
   'addAccountCard', 'updateAccountCard', 'accountCards',
   'resendEmailVerification', 'findPendingByEmail', 'verifyEmailByToken', 'verifyEmailByCode',
@@ -17,6 +17,9 @@ const ADMIN_METHODS = [
   'createCard', 'createPayOrder', 'getPayOrderByPayId', 'getPayOrderByOrderId',
   'getLatestPayOrder', 'markPayOrderPaid',
   'listManualVods', 'saveManualVod', 'deleteManualVod',
+  // 扫码登录与观看记录（SQLite 降级实现同样是白名单内的同步方法）
+  'createQrSession', 'getQrSession', 'markQrScanned', 'confirmQrSession', 'consumeQrToken', '_issueToken',
+  'upsertHistory', 'listHistory', 'deleteHistory',
 ];
 
 function wrapCatalogSync(sqlite) {

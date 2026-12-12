@@ -269,6 +269,30 @@ export class AdminStore {
       );
       CREATE INDEX IF NOT EXISTS idx_pay_state ON pay_orders (state, created_at);
       CREATE INDEX IF NOT EXISTS idx_pay_account ON pay_orders (account_id);
+      CREATE TABLE IF NOT EXISTS qr_sessions (
+        id TEXT PRIMARY KEY,
+        secret TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'waiting',
+        account_id INTEGER,
+        token TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_qr_expires ON qr_sessions (expires_at);
+      CREATE TABLE IF NOT EXISTS watch_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL,
+        vod_id TEXT NOT NULL,
+        vod_name TEXT NOT NULL DEFAULT '',
+        pic TEXT NOT NULL DEFAULT '',
+        position INTEGER NOT NULL DEFAULT 0,
+        duration INTEGER NOT NULL DEFAULT 0,
+        episode TEXT NOT NULL DEFAULT '',
+        site TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL,
+        UNIQUE (account_id, vod_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_history_account ON watch_history (account_id, updated_at DESC);
     `);
 
     // 旧库补列：card_keys.account_id 记录该激活码绑定的账号。
@@ -847,11 +871,120 @@ export class AdminStore {
     return token;
   }
 
+  // ---------------- 扫码登录会话 ----------------
+
+  createQrSession({ id, secret, ttlMs } = {}) {
+    const created = now();
+    const expiresAt = created + Math.min(600000, Math.max(60000, Number(ttlMs) || 180000));
+    this.db.prepare(`INSERT INTO qr_sessions (id, secret, status, account_id, token, created_at, expires_at)
+      VALUES (?, ?, 'waiting', NULL, NULL, ?, ?)`).run(str(id, 32), str(secret, 64), created, expiresAt);
+    this.db.prepare('DELETE FROM qr_sessions WHERE expires_at < ?').run(created);
+    return { id, secret, status: 'waiting', expiresAt };
+  }
+
+  getQrSession(id) {
+    const row = this.db.prepare(`SELECT id, secret, status, account_id, token, created_at, expires_at
+      FROM qr_sessions WHERE id = ?`).get(str(id, 32));
+    if (!row) return null;
+    const view = {
+      id: row.id,
+      secret: row.secret,
+      status: row.status,
+      accountId: row.account_id == null ? null : Number(row.account_id),
+      token: row.token || null,
+      createdAt: Number(row.created_at),
+      expiresAt: Number(row.expires_at),
+    };
+    if (view.expiresAt < now()) view.status = 'expired';
+    return view;
+  }
+
+  markQrScanned(id, accountId) {
+    const result = this.db.prepare(`UPDATE qr_sessions SET status = 'scanned', account_id = ?
+      WHERE id = ? AND status = 'waiting' AND expires_at > ?`).run(Number(accountId), str(id, 32), now());
+    return result.changes > 0;
+  }
+
+  confirmQrSession(id, accountId, token) {
+    const result = this.db.prepare(`UPDATE qr_sessions SET status = 'confirmed', account_id = ?, token = ?
+      WHERE id = ? AND account_id = ? AND status IN ('waiting', 'scanned') AND expires_at > ?`)
+      .run(Number(accountId), str(token, 64), str(id, 32), Number(accountId), now());
+    return result.changes > 0;
+  }
+
+  consumeQrToken(id) {
+    const row = this.db.prepare('SELECT token, status, expires_at FROM qr_sessions WHERE id = ?').get(str(id, 32));
+    if (!row) return { status: 'expired', token: null };
+    if (Number(row.expires_at) < now()) {
+      this.db.prepare('DELETE FROM qr_sessions WHERE id = ?').run(str(id, 32));
+      return { status: 'expired', token: null };
+    }
+    if (row.status !== 'confirmed' || !row.token) return { status: row.status, token: null };
+    this.db.prepare('DELETE FROM qr_sessions WHERE id = ?').run(str(id, 32));
+    return { status: 'confirmed', token: row.token };
+  }
+
+  // ---------------- 观看记录 ----------------
+
+  upsertHistory(accountId, item = {}) {
+    const id = Number(accountId);
+    const updated = now();
+    this.db.prepare(`INSERT INTO watch_history (account_id, vod_id, vod_name, pic, position, duration, episode, site, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (account_id, vod_id) DO UPDATE SET
+        vod_name = excluded.vod_name, pic = excluded.pic, position = excluded.position,
+        duration = excluded.duration, episode = excluded.episode, site = excluded.site,
+        updated_at = excluded.updated_at`).run(
+      id,
+      str(item.vodId, 64),
+      str(item.name, 200),
+      str(item.pic, 500),
+      Math.max(0, Math.trunc(Number(item.position) || 0)),
+      Math.max(0, Math.trunc(Number(item.duration) || 0)),
+      str(item.episode, 32),
+      str(item.site, 16),
+      updated,
+    );
+    this.db.prepare(`DELETE FROM watch_history WHERE account_id = ? AND id NOT IN (
+      SELECT id FROM watch_history WHERE account_id = ? ORDER BY updated_at DESC, id DESC LIMIT 100)`).run(id, id);
+    return true;
+  }
+
+  listHistory(accountId, limit = 60) {
+    const size = Math.min(100, Math.max(1, Math.trunc(Number(limit) || 60)));
+    return this.db.prepare(`SELECT vod_id, vod_name, pic, position, duration, episode, site, updated_at
+      FROM watch_history WHERE account_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?`)
+      .all(Number(accountId), size)
+      .map((row) => ({
+        vodId: row.vod_id,
+        name: row.vod_name,
+        pic: row.pic,
+        position: Number(row.position),
+        duration: Number(row.duration),
+        episode: row.episode,
+        site: row.site,
+        updatedAt: Number(row.updated_at),
+      }));
+  }
+
+  deleteHistory(accountId, vodId) {
+    return this.db.prepare('DELETE FROM watch_history WHERE account_id = ? AND vod_id = ?')
+      .run(Number(accountId), str(vodId, 64)).changes > 0;
+  }
+
   accountFromToken(token) {
     if (!token) return null;
     const row = this.db.prepare(`SELECT a.* FROM account_tokens t JOIN accounts a ON a.id = t.account_id
       WHERE t.token = ? AND t.expires_at > ?`).get(tokenHash(token), now());
     return accountUsable(row) ? accountView(row) : null;
+  }
+
+  // token 是否仍然存在（有效期内）：用于区分「未登录」与「账号未授权」。
+  tokenStatus(token) {
+    if (!token) return 'none';
+    const row = this.db.prepare('SELECT 1 AS x FROM account_tokens WHERE token = ? AND expires_at > ?')
+      .get(tokenHash(token), now());
+    return row ? 'known' : 'none';
   }
 
   destroyAuthToken(token) {

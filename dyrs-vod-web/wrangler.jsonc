@@ -35,7 +35,9 @@
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
-      "id": "cdc901a1fee044779105762a048ac002"
+      "id": "cdc901a1fee044779105762a048ac002",
+      // 关闭 Hyperdrive 查询缓存：默认会缓存 SELECT 60 秒，导致扫码状态、观看记录等刚写入的数据读不到。
+      "caching": { "disabled": true }
     }
   ],
   "vars": {

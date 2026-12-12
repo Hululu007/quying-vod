@@ -178,6 +178,43 @@ test('缓存内不重复采集，强制刷新会重新拉取', async () => {
   assert.equal(calls, 2);
 });
 
+test('并发调用不共享 Promise：慢采集时第二个调用轮询拿结果，且只采集一次', async () => {
+  let calls = 0;
+  const collector = new live.LiveCollector({
+    sources: [{ name: '源', url: 'https://good.example/list.m3u' }],
+    ttl: 3600000,
+    disableLocal: true,
+    fetchText: async () => {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return '#EXTM3U\n#EXTINF:-1,测试频道\nhttps://live.example/test.m3u8\n';
+    },
+  });
+  const [a, b] = await Promise.all([collector.getSnapshot(), collector.getSnapshot()]);
+  assert.equal(a.channels.length, 1);
+  assert.equal(b.channels.length, 1);
+  assert.equal(calls, 1);
+});
+
+test('卡死的 inflight 被丢弃并重新采集（Workers 源请求结束后 Promise 永不 settle）', async () => {
+  let calls = 0;
+  const collector = new live.LiveCollector({
+    sources: [{ name: '源', url: 'https://good.example/list.m3u' }],
+    ttl: 3600000,
+    disableLocal: true,
+    fetchText: async () => {
+      calls += 1;
+      return '#EXTM3U\n#EXTINF:-1,测试频道\nhttps://live.example/test.m3u8\n';
+    },
+  });
+  // 模拟源请求已结束、finally 被丢弃的卡死 inflight：必须自愈重采而不是await一个永不settle的Promise
+  collector.inflight = new Promise(() => {});
+  collector.inflightStarted = Date.now() - 121000;
+  const snapshot = await collector.getSnapshot();
+  assert.equal(snapshot.channels.length, 1);
+  assert.equal(calls, 1);
+});
+
 test('直播快照持久化：冷启动复用库内快照，采集后写回', async () => {
   const persistedSnapshot = {
     updatedAt: new Date().toISOString(),

@@ -52,13 +52,15 @@ Base URL：`https://quying.de5.net`
     "vod_area": "其它",
     "vod_pic": "https://…/poster.jpg",
     "vod_remarks": "已完结",
-    "vod_play_from": "趣影一线",
-    "vod_play_url": "第01集$https://quying.de5.net/play.m3u8?id=cz-150101&p=0#第02集$…"
+    "vod_play_from": "趣影一线$$$趣影二线",
+    "vod_play_url": "第01集$https://quying.de5.net/play.m3u8?id=cz-150101&p=0#第02集$…$$$HD$https://quying.de5.net/play.m3u8?id=cz-150101&p=12"
   }]
 }
 ```
 
 `vod_play_url` 为 MacCMS 格式：剧集之间用 `#` 分隔，集名与地址用 `$` 分隔，多组线路用 `$$$` 分隔。
+
+「趣影一线」是该条目自身的采集源（厂长或暴风），「趣影二线」是另一采集源里对位的同片线路；两源按片名（忽略大小写与空格）+年份匹配，对位不到时只返回一线。
 
 ## 2. 播放
 

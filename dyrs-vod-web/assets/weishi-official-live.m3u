@@ -1,0 +1,120 @@
+#EXTM3U
+# 卫视直播源 —— 采集 / 逐条实测（2026-12-11 第五次更新）
+# 实测口径：请求 m3u8 成功 → 取播放列表末尾分片做 Range 下载 → HTTP 200/206 且分片 ≥100KB 才收录
+# 识别方式：① 省级广电官方 CDN；② 电信/广电 IPTV 网关节目号 + TS-SDT 台名自动解析（下表"SDT 已核对"即台名由流内 SDT 表读出）
+# 覆盖：40 个频道 / 55 条线路；大陆 + 港澳台相关卫视已全覆盖（含此前缺失的甘肃卫视，以及新增的三沙卫视）
+# 第五批（甘肃卫视·央视频 CDN 直链）：来源为「星火电视」App 运行期抓流溯源。央视频 hlsliveali-cdn.ysp.cctv.cn 的 43 字节 opaque 路径 + 频道号是稳定地址，去掉全部 query（svrtime/revoi/cdn 等令牌）仍返回 200，分片 Range 取回 512KB；台名已由 App 截屏台标核对为甘肃卫视
+# 贵州卫视新增官方直链（动静 www.gzstv.com/tv/ch01 → 9bwaz8y2.gzstv.com，腾讯云直播带 txSecret/txTime 签名；2026-12-11 实测分片 390KB 可下；若日后 403 说明签名过期，回该页重新抓一次签名即可）
+# 标注"台名未核"的线路：网关不携带 SDT 台名，频道对应关系来自公开清单，分片已实测可下，投用前建议人工看一眼台标
+# 已下线：120.76.248.139（bfgd OTT 中转）播放列表仍在但分片全部超时，本次全部替换为 IPTV 网关线路
+# 注意：111.59.24.227:8181（广西广电 IPTV 网关）限制同 IP 并发，串行/单路播放正常，批量探测会超时，请勿并发拉取
+#EXTINF:-1 tvg-name="湖南卫视" group-title="卫视",湖南卫视（官方·芒果TV，令牌有时效）
+http://hlsal-ldvt.qing.mgtv.com/nn_live/nn_x64/dWlwPTEyNy4wLjAuMSZ1aWQ9cWluZy1jbXMmbm5fdGltZXpvbmU9OCZjZG5leF9pZD1hbF9obHNfbGR2dCZ1dWlkPTliODY4NmU5ZTM2YzYwMmMmZT02OTE0NjA0JnY9MSZpZD1ITldTWkdTVCZzPTcwN2RiYTc2YzJjNmJmMTQ4MmUyZGYzOWU2NWM3YWFi/HNWSZGST.m3u8
+#EXTINF:-1 tvg-name="湖南卫视" group-title="卫视",湖南卫视（IPTV 备线·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0128_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="浙江卫视" group-title="卫视",浙江卫视（官方·浙江广电）
+https://ali-m-l.cztv.com/channels/lantian/channel001/1080p.m3u8
+#EXTINF:-1 tvg-name="江苏卫视" group-title="卫视",江苏卫视4K（官方·荔枝网，动态令牌）
+http://8.138.7.223/tv/jsws4k.php
+#EXTINF:-1 tvg-name="江苏卫视" group-title="卫视",江苏卫视（IPTV 备线·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0127_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="东方卫视" group-title="卫视",东方卫视（IPTV 中转）
+http://183.129.255.66:8480/hls/30/index.m3u8
+#EXTINF:-1 tvg-name="东方卫视" group-title="卫视",东方卫视（IPTV 网关备线·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0107_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="北京卫视" group-title="卫视",北京卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0122_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="天津卫视" group-title="卫视",天津卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0135_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="重庆卫视" group-title="卫视",重庆卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0142_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="安徽卫视" group-title="卫视",安徽卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0130_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="广东卫视" group-title="卫视",广东卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0125_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="深圳卫视" group-title="卫视",深圳卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0126_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="云南卫视" group-title="卫视",云南卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0119_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="山东卫视" group-title="卫视",山东卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0131_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="四川卫视" group-title="卫视",四川卫视（官方·四川广电）
+https://mmslivef.scgchc.com/live/16673.m3u8?auth_key=1812090842-0-0-341d0498951308e0d572bd635b84e33c
+#EXTINF:-1 tvg-name="湖北卫视" group-title="卫视",湖北卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0118_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="河南卫视" group-title="卫视",河南卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0113_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="江西卫视" group-title="卫视",江西卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0138_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="河北卫视" group-title="卫视",河北卫视（官方·河北广电）
+http://event.pull.hebtv.com/jishi/weishi_tingyun.m3u8
+#EXTINF:-1 tvg-name="河北卫视" group-title="卫视",河北卫视（IPTV 网关备线·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0117_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="东南卫视" group-title="卫视",东南卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0137_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="辽宁卫视" group-title="卫视",辽宁卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0121_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="黑龙江卫视" group-title="卫视",黑龙江卫视（官方·黑龙江广电）
+https://idclive.hljtv.com:4430/live/hljws_own.m3u8
+#EXTINF:-1 tvg-name="黑龙江卫视" group-title="卫视",黑龙江卫视（IPTV 网关备线·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0143_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="吉林卫视" group-title="卫视",吉林卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0116_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="吉林卫视" group-title="卫视",吉林卫视（IPTV 备线）
+http://221.7.175.154:8445/tsfile/live/1014_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="陕西卫视" group-title="卫视",陕西卫视（官方·陕西广电）
+http://stream.snrtv.com/sxbc-star-lHPQT3.m3u8
+#EXTINF:-1 tvg-name="陕西卫视" group-title="卫视",陕西卫视（IPTV 网关备线·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0136_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="山西卫视" group-title="卫视",山西卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0112_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="贵州卫视" group-title="卫视",贵州卫视（官方·贵州广电 动静，签名链接）
+https://9bwaz8y2.gzstv.com/live/CH01_lo.m3u8?txSecret=43a25ce7fcbbe983433b31dd36da1d42&txTime=6B1BF652
+#EXTINF:-1 tvg-name="贵州卫视" group-title="卫视",贵州卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0120_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="广西卫视" group-title="卫视",广西卫视（IPTV 网关·SDT 未标注台名，按卫视排序推定）
+http://111.59.24.227:8181/tsfile/live/0113_1.m3u8?authid=0&key=txiptv&playlive=1
+#EXTINF:-1 tvg-name="内蒙古卫视" group-title="卫视",内蒙古卫视（官方·内蒙古广电）
+http://play1-qk.nmtv.cn/live/1769652018126032.m3u8
+#EXTINF:-1 tvg-name="宁夏卫视" group-title="卫视",宁夏卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0139_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="青海卫视" group-title="卫视",青海卫视（IPTV 网关·SDT 已核对）
+http://124.90.45.52:9901/tsfile/live/0140_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="西藏卫视" group-title="卫视",西藏卫视（官方·西藏广电）
+https://live.vtibet.cn/live/ZYWS20261016.stream.m3u8
+#EXTINF:-1 tvg-name="新疆卫视" group-title="卫视",新疆卫视（官方 CDN）
+http://218.84.12.186:8001/hls/main/playlist.m3u8
+#EXTINF:-1 tvg-name="新疆卫视" group-title="卫视",新疆卫视（IPTV 备线）
+http://222.71.55.147:9901/tsfile/live/0110_1.m3u8?key=txiptv&playlive=0&authid=0
+#EXTINF:-1 tvg-name="海南卫视" group-title="卫视",海南卫视（IPTV 网关，流内台名为"旅游卫视"）
+http://111.59.24.227:8181/tsfile/live/0114_1.m3u8?authid=0&key=txiptv&playlive=1
+#EXTINF:-1 tvg-name="兵团卫视" group-title="卫视",兵团卫视（IPTV 网关·SDT 已核对）
+http://111.59.24.227:8181/tsfile/live/0115_1.m3u8?authid=0&key=txiptv&playlive=1
+#EXTINF:-1 tvg-name="福建海峡卫视" group-title="卫视",福建海峡卫视（中转）
+http://ip1.xiaomidadi.cn:8004/pull/Jz1noGIw0vdIts18/hls.m3u8
+#EXTINF:-1 tvg-name="康巴卫视" group-title="卫视",康巴卫视（官方 CDN）
+http://110.185.237.164:8888/hls/30/index.m3u8
+#EXTINF:-1 tvg-name="延边卫视" group-title="卫视",延边卫视（官方 CDN）
+https://srs.iyb983.cn/video/CYS/index.m3u8
+#EXTINF:-1 tvg-name="安多卫视" group-title="卫视",安多卫视（官方·藏语，看家直播 CDN）
+http://play.kankanlive.com/live/1711956137852982.m3u8
+#EXTINF:-1 tvg-name="山东教育卫视" group-title="卫视",山东教育卫视（官方·山东教育台）
+http://livewai.sdetv.com.cn/live/da4ebbb91ee8468db5a9d230a535391f_transios/playlist.m3u8
+#EXTINF:-1 tvg-name="农林卫视" group-title="卫视",农林卫视（官方·陕西广电）
+http://stream.snrtv.com/sxbc-nl-copyL6.m3u8
+#EXTINF:-1 tvg-name="农林卫视" group-title="卫视",农林卫视（IPTV 网关备线·SDT 已核对）
+http://111.59.24.227:8181/tsfile/live/1039_1.m3u8?authid=0&key=txiptv&playlive=1
+#EXTINF:-1 tvg-name="甘肃卫视" group-title="卫视",甘肃卫视（央视频 CDN 直链·无令牌·台名已核）
+https://hlsliveali-cdn.ysp.cctv.cn/86614D3511D30FC8417B8D1246F418179298D4FE12ED7C40EDE181DC59EC8FC975E8165E1B894412F4501D655393771F10344AC7DD62635E38B6EADCB702A5B14A56CCAA4884993BB3D20264974892C67A546A71FAA5CDE77B715CDC88363CBB7A500ABEB26AC8D5A4DA4A9DC925FC85583970A132748C2FF8F4DAC74663FF6E83ECF6F8E319203C09FAB7F6A44DA1A8C8B146D6F2BCE8D231641ADC639BD7C5/2025561703.m3u8
+#EXTINF:-1 tvg-name="甘肃卫视" group-title="卫视",甘肃卫视（IPTV 网关·台名未核）
+http://120.198.86.186:9901/tsfile/live/1091_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="甘肃卫视" group-title="卫视",甘肃卫视（IPTV 网关备线·台名未核）
+http://120.238.84.45:9901/tsfile/live/1079_1.m3u8?key=txiptv&playlive=1&authid=0
+#EXTINF:-1 tvg-name="甘肃卫视" group-title="卫视",甘肃卫视（第三方中转备线·台名未核）
+http://38.75.136.137:98/gslb/dsdqpub/gswshd.m3u8?auth=testpub
+#EXTINF:-1 tvg-name="三沙卫视" group-title="卫视",三沙卫视（第三方中转·台名未核）
+http://38.75.136.137:98/gslb/dsdqpub/ssws.m3u8?auth=testpub
+#EXTINF:-1 tvg-name="三沙卫视" group-title="卫视",三沙卫视（IPTV 网关·台名未核）
+http://221.226.51.220:50081/newlive/live/hls/38/live.m3u8
+#EXTINF:-1 tvg-name="三沙卫视" group-title="卫视",三沙卫视（境外中转备线·台名未核）
+http://198.204.228.26/live/ssws.m3u8
