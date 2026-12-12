@@ -1742,7 +1742,9 @@ export class PgAdminStore {
         await this.pool.query('UPDATE accounts SET permanent=0, expires_at=$1 WHERE id=$2', [base + n * DAY_MS, accountId]);
       }
     }
-    return this.getAccount(accountId);
+    // 用 UPDATE ... RETURNING 回读，绕过 Hyperdrive 的 SELECT 结果缓存，避免后台改完看到旧状态
+    const fresh = await this._q('UPDATE accounts SET id = id WHERE id = $1 RETURNING *', [accountId]);
+    return fresh[0] ? accountView(fresh[0]) : this.getAccount(accountId);
   }
 
   async deleteAccount(id) {
