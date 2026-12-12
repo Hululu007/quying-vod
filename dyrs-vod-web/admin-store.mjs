@@ -51,6 +51,8 @@ function randomCode(prefix = 'QY') {
 }
 
 const DAY_MS = 86400000;
+// 第三方账号首次登录自动建号时的体验时长。
+const OAUTH_TRIAL_DAYS = 7;
 function cardExpiry(row) {
   // days === 0 表示永久，不计算到期时间；未核销也返回 null
   if (!row || !row.used_at) return null;
@@ -744,7 +746,7 @@ export class AdminStore {
     const info = this.db.prepare(`INSERT INTO accounts
       (username, username_key, password_hash, status, permanent, expires_at, note, created_at, email, email_key, email_verified)
       VALUES (?, ?, ?, 'active', 0, ?, '', ?, ?, ?, ?)`)
-      .run(username, username.toLowerCase(), passwordHash, now() + 1 * DAY_MS, now(),
+      .run(username, username.toLowerCase(), passwordHash, now() + OAUTH_TRIAL_DAYS * DAY_MS, now(),
         emailValue || null, emailValue || null, emailValue ? 1 : 0);
     return this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(Number(info.lastInsertRowid));
   }

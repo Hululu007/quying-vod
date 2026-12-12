@@ -142,6 +142,9 @@ test('存储层绑定/冲突/解绑全链路（SQLite 实测）', async () => {
     assert.ok(created.token);
     assert.ok(created.account.id);
     assert.equal(store.findOAuthAccount('foxccs_wx', 'UID-NEW').id, created.account.id);
+    // 自动建号给 7 天体验时长
+    const trialMs = created.account.expiresAt - Date.now();
+    assert.ok(trialMs > 6 * 86400000 && trialMs <= 7 * 86400000, `体验时长应为 7 天，实际 ${trialMs}ms`);
     // 再次登录复用同一账号，不重复建号
     const again = store.loginOAuthAccount({ provider: 'foxccs_wx', subject: 'UID-NEW', autoProvision: true });
     assert.equal(again.account.id, created.account.id);
@@ -160,6 +163,6 @@ test('存储层绑定/冲突/解绑全链路（SQLite 实测）', async () => {
 });
 
 test('静态资源版本串随前端改动更新', () => {
-  assert.match(index, /app\.js\?v=20261213b/);
+  assert.match(index, /app\.js\?v=20261213c/);
   assert.match(index, /styles\.css\?v=20261213a/);
 });

@@ -98,6 +98,8 @@ function randomCode(prefix = 'QY') {
   return `${prefix}-${seg()}-${seg()}-${seg()}`;
 }
 const DAY_MS = 86400000;
+// 第三方账号首次登录自动建号时的体验时长。
+const OAUTH_TRIAL_DAYS = 7;
 function cardExpiry(row) {
   // days === 0 表示永久，不计算到期时间；未核销也返回 null
   if (!row || !row.used_at) return null;
@@ -1203,7 +1205,7 @@ export class PgAdminStore {
     const inserted = await this.pool.query(
       `INSERT INTO accounts (username, username_key, password_hash, status, permanent, expires_at, note, created_at, email, email_key, email_verified)
        VALUES ($1, $2, $3, 'active', 0, $4, '', $5, $6, $7, $8) RETURNING id`,
-      [username, username.toLowerCase(), passwordHash, now() + 1 * DAY_MS, now(),
+      [username, username.toLowerCase(), passwordHash, now() + OAUTH_TRIAL_DAYS * DAY_MS, now(),
         emailValue || null, emailValue || null, emailValue ? 1 : 0],
     );
     return (await this._q('SELECT * FROM accounts WHERE id = $1', [inserted.rows[0].id]))[0];

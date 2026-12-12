@@ -1200,7 +1200,7 @@
       if (!list.childNodes.length) list.appendChild(el('p', { class: 'acct-empty-desc' }, '暂无可绑定的登录方式'));
     };
     wrap.appendChild(list);
-    wrap.appendChild(el('p', { class: 'auth-hint' }, '首次用第三方账号登录会自动创建本站账号并绑定；解绑后该第三方账号下次登录会新建一个账号。'));
+    wrap.appendChild(el('p', { class: 'auth-hint' }, '首次用第三方账号登录会自动创建本站账号（体验 7 天）并绑定；解绑后该第三方账号下次登录会新建一个账号。'));
     wrap.appendChild(err);
     fetch('/api/auth/oauth/bindings', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
       .then((res) => (res.ok ? res.json() : null))
