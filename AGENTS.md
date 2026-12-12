@@ -21,6 +21,9 @@
 - `dyrs-vod-web/card-renew.mjs`：卡密/续期天数工具（`pg-store`、`server` 依赖）；`dyrs-vod-web/live-verify.mjs`：直播线路手工核验脚本；`dyrs-vod-web/worker.mjs`：Cloudflare Worker 独立入口
 - 根 `.coze` / `dyrs-vod-web/.coze`：Coze 平台入口（`project_type = "web"`，`preview_enable = "enabled"`，预览走 `[dev].run = bash dyrs-vod-web/run-preview.sh`；`[subprojects].path = ["dyrs-vod-web"]` 层入子项目，部署经 `build.sh` → `dist/run.sh -p 5000`，保留原 `sub_id = e6f311f5`）；正式生产部署仍走 Cloudflare Workers
 - `dyrs-vod-web/tools/import-neon-csv.mjs`：Neon 导出 CSV 全量备份导入本地 SQLite（按列名特征识别表，映射 auth_tokens→account_tokens、site_ads→ads、device_keys→card_devices、site_settings→settings；email_key/数值外键空串转 NULL；幂等可重跑）
+- `dyrs-vod-web/tools/sync-platform-pg.mjs`（`npm run db:sync`）：同样的 CSV 同步到平台 PostgreSQL，按主键 upsert
+- `dyrs-vod-web/tools/backup-to-oss.mjs`（`npm run db:backup`）/ `restore-from-oss.mjs`（`npm run db:restore`）：业务表 JSON 快照与对象存储之间的备份、恢复
+- `dyrs-vod-web/.env.example`：环境变量全量清单（入库）；`.env.local` 实际配置（gitignore），`run.sh` 启动时自动加载
 
 ## 关键入口
 - `/api/vod/list`、`/api/vod/search`、`/api/vod/detail`（别名 `/api.php/provide/vod`、`/vod`、`/`）：`ac=list|detail`、`t` 一级分类 1–5 或二级 MacCMS type_id（21/24/31/46…）、`year`、`wd`、`ids`；默认每页 40 条
@@ -51,6 +54,7 @@
 - 分类：厂长 `type_id` 1–5 与我方一级分类一一对应，列表行经 `CZ_LEAF_TO_HEADLINE` 归一；子分类与年份筛选回退暴风
 - 双源播放：详情与 `/play.m3u8` 的分组来自同一个 `playGroupsFor()`——「趣影一线」= 条目自身来源，「趣影二线」= 另一采集源对位的同片线路；两源按片名（忽略大小写与空格）+ 年份对位，对位不到就只有一线。剧集序号 `p` 是跨线路的全局连续序号，详情展示与播放解析必须用同一份分组，否则序号错位
 - 全部失败：浏览器文档导航回 `/?error=playback` 并提示“所有播放源暂不可用”；API、TVBox、`/resolve` 返回 HTTP 502 JSON
+- 502 的对外文案固定为 `片源暂时不可用，请稍后重试`（`SOURCE_DOWN_MESSAGE`），上游内部错误（如 `cz:all cz providers unavailable`）只进服务端日志，不透传给用户；前端 `friendlyDetailError()` 再兜一层，GET 请求遇 5xx 自动重试一次
 - 海报代理：图床冷缓存时首字节常见 3~10 秒，海报回源单独用 `IMAGE_TIMEOUT_MS`（默认 20000），不复用 5 秒的接口 deadline；回源超时/网络错误时 302 让浏览器直接取图床（图床带 24h 缓存且允许跨域），只有图床明确返回 4xx 才回 404
 - 点播媒体跨源 302：媒体 CDN 会把分片跳到另一个 CDN 域名（厂长 `xgplay*.dibgrt.com` → `*.zhuihuidian.icu`），运行时默认只跟随同源跳转，不放行就整条线 502。`fetchVodPlaylist` 与 `/vod-seg`、`/vod-key` 必须传 `redirectAllowed: (next) => vodUrlAllowed(next.toString())`，与直播路径的 `liveUrlAllowed` 一致——跳转目标仍要过公网校验，避免借重定向打内网
 
@@ -106,6 +110,8 @@
 - `LIVE_PL_STALE_TTL_MS`：清单缓存过期后仍可回退服务的时长，默认 60000；上游失败时用最近一份成功清单续播，避免一次抖动整条线路显示不可播
 - `LIVE_SEG_CACHE_TTL_MS`：直播分片（`/live-seg`）内存缓存时长，默认 60000；切台/重试/重连重复请求命中
 - `LIVE_SEG_CACHE_MAX_ITEM` / `LIVE_SEG_CACHE_MAX_BYTES`：分片缓存单片与总字节上限，默认 8MB / 64MB，超出按写入序淘汰（1080p 分片常见 2-4MB，单片上限需覆盖）
+- `SCHEDULED_COLLECT`：Node 长驻实例的定时采集开关，默认 `1`；`0` 关闭（预览脚本已设 0）。`SCHEDULED_COLLECT_INTERVAL_MS` 默认 600000（10 分钟）、`SCHEDULED_COLLECT_PAGES` 默认 2（上限 6），与 Workers 的 `*/10 * * * *` cron 对齐
+- `COLLECT_TOKEN`：驱动 `/api/admin/collect` 的采集密钥（与后台「采集密钥」等价），供外部定时任务在无管理员凭据时使用
 - `PORT`：本地监听端口，默认 8000（Worker 不使用）
 - `PAY_KEY`：支付系统签名密钥（必填），需与支付系统后台 `key` 一致；缺失时下单与回调签名均会失败。
 - `PAY_BASE`：支付系统 Base URL，默认 `https://mpay.loyin.de5.net`。
@@ -157,6 +163,83 @@
 - 表名映射：`auth_tokens`→`account_tokens`、`site_ads`→`ads`、`device_keys`→`card_devices`、`site_settings`→`settings`
 - 8 张业务表（accounts/account_tokens/card_keys/card_devices/ads/settings/admin_sessions/pay_orders）已成功导入
 - `live_snapshots`（3.2MB JSON，11516 频道）因单条 SQL 大小限制无法通过 `exec_sql` 导入，需通过 Neon 控制台 SQL Editor 或 Node pg 脚本导入
+
+## 平台灾备环境（Cloudflare Workers 故障时接管）
+平台沙盒自带 PostgreSQL 与 S3 对象存储，作为 CF 瘫痪时的备用运行底座；数据写入由脚本同步，不依赖 Worker。
+
+### 数据库
+- 平台 PostgreSQL 由 `pg-store.mjs` 自动建表，共 15 张：accounts、account_tokens、account_oauth、card_keys、card_devices、admin_sessions、ads、settings、pay_orders、live_snapshots、live_custom_sources、manual_vods、vods、queries、health_check
+- 平台部署时自动注入 `PGDATABASE_URL` / `PGHOST` 等，`db-layer.mjs` 直接识别为 postgres，无需额外配置
+- 管理员统一凭据：账号 `admin` / 密码 `GSA3829YnfxEJ.w`，两侧都已落库并校验通过——平台 PG 的 `settings.admin_password_hash`（后台登录）与 `accounts.admin.password_hash`（前台账号登录，permanent 不过期），本地 SQLite（预览）同样一致。线上 Neon 由用户侧维护
+- 数据同步：`npm run db:sync -- /tmp/neon-csv`（读 Neon 导出 CSV，按主键 upsert，幂等）。`accounts` 按 `username_key` 冲突处理，避免与平台已有 id 撞车；`card_devices` 主键是复合键 `(code, device_id)`
+- `vods` / `queries` 是缓存表，不导入（`vods` 只存下游采集结果）；由下面的采集工具主动灌入，不依赖 Web 请求触发
+
+### 片源与节目落地（平台侧全量采集）
+- 上游抓到的片源写 `vods`（列表元数据 + `detail_ready` 标记是否已含剧集/播放线路）、查询快照写 `queries`；直播节目写 `live_snapshots`（单行 JSON，含全部频道）
+- 采集逻辑统一由 `server.mjs` 的 `collectBatch`（列表，游标存 `settings.collect_cursor`）与 `fetchDetail`（详情）完成，工具只做驱动，不复刻上游适配
+- **定时采集与 Cloudflare Cron 同节奏**：Node 长驻实例（平台部署）在启动后自动注册定时器，每 10 分钟调 `collectBatch({pages: 2})` 推进两页目录采集、每小时预热直播快照；Workers 走 `wrangler.jsonc` 的 `*/10 * * * *` 与 `0 * * * *`，两条路径互斥不会重复
+  - 开关 `SCHEDULED_COLLECT`（默认 `1`）——设 `0` 关闭；`run-preview.sh` 已显式传 `0`，预览环境不打上游
+  - 节奏可调：`SCHEDULED_COLLECT_INTERVAL_MS`（默认 600000）、`SCHEDULED_COLLECT_PAGES`（默认 2，上限 6）
+  - 首轮固定在启动后 60 秒执行，避开直播预热与首批用户请求；同一时刻只跑一轮（`collecting` 互斥）
+  - 实测日志：`[cron] scheduled tasks on: collect 1 page(s) every 2min, live snapshot hourly` → `[cron] collect +1 page(s), cursor 0/664`
+- 需要一次性灌满时再用命令行工具（用完即停，不要常驻）：
+  - `npm run collect:platform -- --base=http://127.0.0.1:5002 --password=xxx [--pages=6] [--max-batches=N] [--reset] [--detail=N]`：循环调后台 `/api/admin/collect` 逐页灌列表；`--reset` 把游标重置到起点（直连数据库改 settings）；`--detail=N` 结束后用临时账号（跑完即删）对 `detail_ready=0` 的条目补详情
+  - `npm run collect:detail -- --base=... --password=xxx --detail=400`：只补详情（`--detail-only`），约 1.1 条/秒
+  - 补详情必须用 `ids=` 参数（MacCMS 兼容接口，`id=` 会返回 `ids is required`）
+- 速度参考（单主机节流 400ms 限制下）：列表约 240 条/批（6 页 ≈ 9.6s），全量 8 个分类约 10300 页、4~5 小时；详情约 1.1 条/秒。列表采集与详情补全共用同一节流器，串行执行，不要同时开多个
+- 直播快照在服务冷启动首个请求时自动采集并落库（实测 3206 频道 / 数 MB），无需手工触发；`/api/live/warm` 可主动预热
+- 采集密钥通道：`POST /api/admin/collect` 除后台会话外也接受 `settings.collect_token`（后台「采集密钥」生成）或 Worker secret `COLLECT_TOKEN`，供外部定时任务在无管理员凭据时驱动采集
+- 详情补全的失败几乎都来自上游源不可用（如厂长源返回 `cz:all cz providers unavailable` 502），不是脚本问题；该源恢复后重跑 `npm run collect:detail` 即可补齐，`detail_ready=0` 的条目会一直留在候选集里
+
+### 对象存储（数据库备份）
+- 平台注入 `COZE_BUCKET_ENDPOINT_URL` / `COZE_BUCKET_NAME`，SDK `coze-coding-dev-sdk` 的 `S3Storage` 直接可用（`devDependencies`，不进 `dist` 产物）
+- `npm run db:backup`：导出 10 张业务表为 JSON 快照上传到 `db-backups/quying-<时间戳>_<uuid>.json`（约 14KB）
+- `npm run db:restore`：默认取 `db-backups/` 下字典序最大快照，按主键 upsert 恢复；也可 `--key=...` 指定
+- 备份/恢复均已实测：上传 → `listFiles` → `readFile` 读回解析 → 恢复到平台 PG 全部通过
+
+### 主站数据同步（`npm run db:sync-main`）
+- `tools/sync-from-main.mjs`：用后台管理员密码登录主站（默认 `https://quying.de5.net`），拉取 `settings` / `ads` / `accounts` / `cards` / `live/sources`，按主键 upsert 到平台 PG，并把整包快照上传到 `main-site-sync/<时间戳>.json`
+- 用法：`npm run db:sync-main -- --base=https://quying.de5.net --password=xxx`（`--no-backup` 跳过对象存储）
+- 边界：后台接口不返回 `password_hash`，账号只同步非密码字段——已存在账号保持平台侧原密码，新建账号密码为空需手动设；`pay_orders` / `account_tokens` 没有后台导出接口，只能用 CSV 快照导入
+- 主站启用了 Google / GitHub 一键登录（`/api/auth/oauth/providers` 两者均为 `true`），平台侧需补齐 4 个 OAuth secret 才能对齐
+- 片库缓存（`vods` / `queries`）不从主站搬，由平台侧定时采集逐步追平；直播快照同样由平台侧自行采集（结构含 `sourcesTag`，人工拼接会失效）
+
+### 环境变量
+
+#### Coze 平台侧部署实例需补齐的环境变量（与主站 Worker secret 对齐）
+| 变量 | 说明 | 来源 |
+|------|------|------|
+| `PAY_KEY` | 支付签名密钥 | 主站 Worker secret / 支付系统后台 |
+| `RESEND_API_KEY` / `RESEND_FROM` | 邮件发送 | 主站 Worker secret / Resend 控制台 |
+| `DNSHE_TOKEN` / `DNSHE_MAILBOX_ID` | DNSHE 邮件（二选一） | 主站 Worker secret / DNSHE 控制台 |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google 一键登录 | 主站 Worker secret / Google Cloud Console |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | GitHub 一键登录 | 主站 Worker secret / GitHub Developer Settings |
+| `FOXCCS_APPID` / `FOXCCS_APPKEY` | 狐狸聚合登录 | u.foxccs.com 申请 |
+| `FOXCCS_TYPES` | 聚合登录启用渠道 | 默认 `qq,wx` |
+| `FOXCCS_BASE` | 聚合登录服务地址 | 默认 `https://u.foxccs.com` |
+| `EMAIL_VERIFY` | 邮箱验证开关 | 平台侧强制 `0`（无发信通道） |
+| `PUBLIC_URL` | 对外域名 | Coze 部署域名 |
+| `SCHEDULED_COLLECT*` | 定时采集节奏 | 已在 `.env.local` 配置 |
+| `COLLECT_TOKEN` | 采集密钥 | 已自动生成并同步入库 |
+
+> ⚠️ 这些变量需在 Coze 平台「环境变量」面板填入真实值后重新部署。预览环境（`run-preview.sh`）不受影响，仍走 SQLite 且 `EMAIL_VERIFY=0`。
+
+- `dyrs-vod-web/.env.example` 是全量清单（入库）；`.env.local` 是实际配置（gitignore，不入库）
+- `run.sh` 启动时自动加载 `$SCRIPT_DIR/.env.local` 或上一级 `.env.local`（已存在的环境变量优先，不被文件覆盖）；`dist/run.sh` 因此能读到项目根的 `.env.local`
+- `run-preview.sh` 不加载 `.env.local`，用 `env -i` 显式传参，保持强制 SQLite
+- 平台缺失的 secret 分两类处理：
+  - **能自有的 → `npm run env:platform`**（`tools/gen-platform-env.mjs`）生成 Coze 侧独立值，不覆盖已有非空项：
+    - `PAY_KEY`：32 字节随机 hex。签名链路可用，但与支付服务商 key 不一致，平台侧下单需重新与商户对账后才真正能付
+    - `COLLECT_TOKEN`：24 字节随机 hex，并同步写入平台库 `settings.collect_token`，让主站密钥在平台侧失效
+    - `EMAIL_VERIFY=0`（强制覆盖）：平台侧没有发信通道，开启会让注册卡在发信失败；关闭后注册直接激活（`emailVerified:true`、`pending:false`）
+    - `PUBLIC_URL`：传 `--public-url=https://<平台域名>` 写入，TVBox 配置的 api 地址即指向平台实例
+  - **必须真实凭据、无法生成 → 保持留空**：`RESEND_API_KEY`/`RESEND_FROM`、`DNSHE_TOKEN`/`DNSHE_MAILBOX_ID`、Google/GitHub 四个 OAuth secret（留空时 `/api/auth/oauth/providers` 返回 false，前端不显示第三方登录入口）
+- `run-preview.sh` 额外传 `EMAIL_VERIFY=0`，预览注册同样不依赖发信
+
+### 灾备切换验证（2026-12-12）
+- `bash dyrs-vod-web/dist/run.sh -p 5002` → `[quying] using external PostgreSQL`，健康检查 `store:"postgres"`、`hasDbEnv:true`
+- 管理员登录、后台概览、站点配置、账号创建/登录/续期/删除、带 token 片库列表（103866 条）、TVBox 配置全部正常
+- `REQUIRE_CARD=1` 时无 token 请求返回 401 `login_required`，与线上一致
 
 ## 用户偏好与长期约束
 - 源站停运、访问拦截、非 JSON、关键结构缺失一律视为故障并切换，绝不把错误响应伪造成成功数据

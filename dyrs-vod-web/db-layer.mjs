@@ -52,14 +52,35 @@ export async function initStores({ initialPassword, moduleDir, env = process.env
   }
 
   const workers = typeof globalThis.__CF_ENV__ !== 'undefined';
+
   // PostgreSQL 优先；Workers 下这是唯一可用的后端。
-  const { postgresConfigured, createPostgresPool, createWorkersPostgresStores, PgCatalogStore, PgAdminStore } = await import('./pg-store.mjs');
+  let pgAvailable = false;
+  let createWorkersPostgresStores = null;
+  let PgCatalogStore = null;
+  let PgAdminStore = null;
+  let postgresConfigured = () => false;
+  let createPostgresPool = null;
+  // 两种运行环境都要尝试加载 pg-store：Workers 下它是唯一后端（必须成功），
+  // Node 下 import 失败才允许降级到 SQLite。此前把这段 import 限定在 !workers，
+  // 导致 Workers 永远 pgAvailable=false 而抛错，线上账号/片库/直播全部 503。
+  try {
+    const pgMod = await import('./pg-store.mjs');
+    postgresConfigured = pgMod.postgresConfigured;
+    createPostgresPool = pgMod.createPostgresPool;
+    createWorkersPostgresStores = pgMod.createWorkersPostgresStores;
+    PgCatalogStore = pgMod.PgCatalogStore;
+    PgAdminStore = pgMod.PgAdminStore;
+    pgAvailable = true;
+  } catch (e) {
+    if (workers) throw new Error(`Workers 环境需要 pg-store：${(e && e.message) || e}`);
+    console.warn('[quying] pg-store unavailable, falling back to SQLite:', e && e.message);
+  }
 
   if (workers) {
     return createWorkersPostgresStores(env, { initialPassword });
   }
 
-  if (postgresConfigured(env)) {
+  if (pgAvailable && postgresConfigured(env)) {
     const pool = createPostgresPool(env);
     const catalogStore = new PgCatalogStore(pool);
     await catalogStore.initSchema();

@@ -204,6 +204,8 @@ const TTL = {
   tvbox: 3600000,
 };
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+// 上游全挂时对外的统一文案：不把源站内部错误（如 cz:all cz providers unavailable）暴露给用户。
+const SOURCE_DOWN_MESSAGE = '片源暂时不可用，请稍后重试';
 const LIVE_FETCH_TIMEOUT_MS = Math.max(1000, Number(ENV.LIVE_FETCH_TIMEOUT_MS) || 20000);
 // 直播快照缓存 24 小时，并持久化到数据库：冷启动/跨实例直接读库，避免每次全量回源采集。
 const LIVE_CACHE_TTL_MS = Math.max(0, Number(ENV.LIVE_CACHE_TTL_MS ?? '86400000') || 0);
@@ -369,12 +371,34 @@ function sendJsonCacheable(res, status, data, { maxAge = 30, sMaxAge = 900, stal
 }
 
 // Public base URL for client-facing links. The upstream origin never leaks.
+function isPublicHost(host) {
+  const name = String(host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!name || !name.includes('.')) return false;
+  if (name === 'localhost' || name === '0.0.0.0' || /^127\./.test(name)) return false;
+  if (/^10\./.test(name) || /^192\.168\./.test(name) || /^169\.254\./.test(name)) return false;
+  const second = /^172\.(\d+)\./.exec(name);
+  if (second && Number(second[1]) >= 16 && Number(second[1]) <= 31) return false;
+  return true;
+}
+
+function originFromBrowserHeaders(req) {
+  const raw = String(req.headers.origin || req.headers.referer || '').trim();
+  if (!raw) return '';
+  try { const u = new URL(raw); return `${u.protocol}//${u.host}`; } catch { return ''; }
+}
+
 function publicBase(req) {
-  if (PUBLIC_URL) return PUBLIC_URL;
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-  if (!host) return '';
-  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
-  return `${proto}://${host}`;
+  if (PUBLIC_URL) {
+    // PUBLIC_URL 若已含协议直接用，否则补 https
+    return PUBLIC_URL.startsWith('http') ? PUBLIC_URL : 'https://' + PUBLIC_URL;
+  }
+  // 对公网域名强制 https（Coze 平台始终走 HTTPS），避免混合内容
+  for (const host of requestHosts(req)) {
+    if (isPublicHost(host)) return 'https://' + host;
+  }
+  // 代理把回环/内网地址写进 Host 时，用浏览器带来的 Origin/Referer 还原对外地址；
+  // 都拿不到就返回空串，让调用方拼成同源相对路径。
+  return originFromBrowserHeaders(req);
 }
 
 function imageHostAllowed(hostname) {
@@ -2741,17 +2765,23 @@ function readJsonBody(req, limit = 64 * 1024) {
   });
 }
 
+function requestHosts(req) {
+  return [req.headers['x-forwarded-host'], req.headers.host]
+    .flatMap((v) => String(v || '').split(','))
+    .map((v) => v.trim())
+    .filter(Boolean);
+}
+
 function sameOrigin(req) {
   const origin = req.headers.origin;
   // 浏览器同源请求（含 fetch 的 PUT/POST）一定带 Origin，缺失即视为不可信
   if (!origin) return false;
   try {
-    const host = String(req.headers.host || '');
-    const originHost = new URL(origin).host;
-    // 标准同源检查
-    if (originHost === host) return true;
-    // 预览环境：允许 *.dev.coze.site 域名（平台预览域名）
-    if (/\.dev\.coze\.site$/.test(originHost)) return true;
+    const originUrl = new URL(origin);
+    // 平台/反向代理会把 Host 改写成内网地址，x-forwarded-host 才是对外主机名
+    if (requestHosts(req).includes(originUrl.host)) return true;
+    // 平台托管域名：预览（*.dev.coze.site）与部署实例（*.coze.site）同为代理改写 Host
+    if (/(^|\.)coze\.site$/i.test(originUrl.hostname)) return true;
     return false;
   } catch { return false; }
 }
@@ -3329,12 +3359,12 @@ async function handleAccountAuth(req, res, p, url) {
   }
   const meta = { ua: String(req.headers['user-agent'] || ''), ip: clientIp(req) };
 
-  // 第三方一键登录：前端据此决定是否展示 Google / GitHub 入口。
+  // 第三方一键登录：前端据此决定是否展示 Google / GitHub / 聚合登录入口。
   if (p === '/api/auth/oauth/providers' && method === 'GET') {
     sendJson(res, 200, { ok: true, providers: oauthProviders() });
     return true;
   }
-  const oauthMatch = p.match(/^\/api\/auth\/oauth\/(google|github)\/(start|callback)$/);
+  const oauthMatch = p.match(/^\/api\/auth\/oauth\/(google|github|agg)\/(start|callback)$/);
   if (oauthMatch) {
     await handleOAuthFlow(req, res, url, oauthMatch[1], oauthMatch[2]);
     return true;
@@ -5374,7 +5404,7 @@ async function handleRequest(req, res) {
       return;
     } catch (e) {
       console.warn(`[quying] detail 502 ids=${(url.searchParams.get('ids') || '').slice(0, 120)}: ${String((e && e.message) || e)}`);
-      sendJson(res, 502, { code: 0, msg: String(e.message || e), list: [] });
+      sendJson(res, 502, { code: 0, msg: SOURCE_DOWN_MESSAGE, list: [] });
       return;
     }
   }
@@ -5419,7 +5449,7 @@ async function handleRequest(req, res) {
       }), { sMaxAge: 300 });
       return;
     } catch (e) {
-      sendJson(res, 502, { code: 0, msg: String(e.message || e), list: [], class: CLASSES });
+      sendJson(res, 502, { code: 0, msg: SOURCE_DOWN_MESSAGE, list: [], class: CLASSES });
       return;
     }
   }
@@ -5507,6 +5537,32 @@ if (!isWorkers && !ENV.VERCEL) {
     warmLiveSnapshot()
       .then((snapshot) => console.log(`[quying] live snapshot warmed: ${snapshot.channels.length} channels`))
       .catch((error) => console.warn('[quying] live warmup failed:', (error && error.message) || error));
+  }
+
+  // 平台侧（Node 长驻）定时任务：与 Cloudflare Cron 同节奏——每 10 分钟推进 2 页目录采集、每小时预热直播快照。
+  // Workers 由 worker.mjs 的 scheduled 触发，走不到这里，不会重复；SCHEDULED_COLLECT=0 可整体关闭。
+  if (String(ENV.SCHEDULED_COLLECT || '1') !== '0') {
+    const intervalMs = Math.max(Number(ENV.SCHEDULED_COLLECT_INTERVAL_MS) || 10 * 60 * 1000, 60 * 1000);
+    const pages = Math.min(Math.max(Number(ENV.SCHEDULED_COLLECT_PAGES) || 2, 1), COLLECT_MAX_PAGES);
+    let collecting = false;
+    const collectTick = async () => {
+      if (collecting) return;
+      collecting = true;
+      try {
+        const result = await collectBatch({ pages });
+        console.log(`[cron] collect +${result.processed} page(s), cursor ${result.cursor.ci}/${result.cursor.page}${result.cycleDone ? ' (cycle done)' : ''}`);
+      } catch (error) {
+        console.warn('[cron] collect failed:', (error && error.message) || error);
+      } finally {
+        collecting = false;
+      }
+    };
+    setTimeout(collectTick, 60 * 1000).unref?.();
+    setInterval(collectTick, intervalMs).unref?.();
+    setInterval(() => {
+      warmLiveSnapshot().catch((error) => console.warn('[cron] live warm failed:', (error && error.message) || error));
+    }, 60 * 60 * 1000).unref?.();
+    console.log(`[cron] scheduled tasks on: collect ${pages} page(s) every ${Math.round(intervalMs / 60000)}min, live snapshot hourly`);
   }
 }
 
