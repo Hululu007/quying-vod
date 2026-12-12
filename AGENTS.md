@@ -55,6 +55,7 @@
 - 点播媒体跨源 302：媒体 CDN 会把分片跳到另一个 CDN 域名（厂长 `xgplay*.dibgrt.com` → `*.zhuihuidian.icu`），运行时默认只跟随同源跳转，不放行就整条线 502。`fetchVodPlaylist` 与 `/vod-seg`、`/vod-key` 必须传 `redirectAllowed: (next) => vodUrlAllowed(next.toString())`，与直播路径的 `liveUrlAllowed` 一致——跳转目标仍要过公网校验，避免借重定向打内网
 
 ## 直播播放策略
+- 频道去重：`mergeLiveChannels` 先按 `nameKey` 合并同台（画质/`频道` 后缀、省份前缀、`XX新闻综合` 写法、央视中文别名、卫视中英文别名），再按线路集合 Jaccard ≥ 0.5 且簇内完全连接的约束合并「同流不同名」的台，多线路统一放进 `channel.lines`（前端显示「N 条线路」）；日期/时间样式的占位台名按垃圾条目丢弃
 - 账号门槛：`/live-proxy.m3u8`、`/live-seg`（网页端直播代理入口）在 `AUTH_PROTECTED_PATHS` 中，与片库同一套 token 校验；网页用 HttpOnly Cookie `qy_auth` 自动带上。TVBox 走 `/live.m3u`（上游直链），不受影响。前端 `startLivePlayback()` 另有登录闸门：未登录直接提示「登录后才可观看直播」并弹登录框，不做线路探测；探活遇到 401 记为 unknown（未授权不是线路故障）
 - `/api/live/warm` 保持公开：Cloudflare Cron 用 `internalGet` 无凭据调用，保护它会导致定时预热失效
 - 起播策略：候选线路全部探完才起播（6 路并发、最长 6.5s），不做乐观起播；探测三态 `alive` / `dead` / `unknown`（代理 5xx/408/429/超时算 unknown，不算死）

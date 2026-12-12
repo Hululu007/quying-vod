@@ -32,6 +32,45 @@ export const LIVE_PROVINCE_POPULARITY = [
   '福建', '河南', '湖北', '四川', '辽宁', '陕西', '江西', '广西', '云南', '黑龙江',
   '河北', '山西', '吉林', '贵州', '海南', '甘肃', '内蒙古', '新疆', '宁夏', '青海', '西藏',
 ];
+// 英文源常用拼音/英文台名，映射回中文卫视名，避免「湖南卫视」和「Hunan TV」各占一张卡片。
+// 只做整名精确匹配，像 "Shandong TV Sports Channel" 这类独立频道不会被吞并。
+const LIVE_WEISHI_EN_ALIASES = new Map([
+  ['Hunan TV', '湖南卫视'],
+  ['Zhejiang Satellite TV', '浙江卫视'],
+  ['Jiangsu Satellite TV', '江苏卫视'],
+  ['Guangdong Satellite TV', '广东卫视'],
+  ['Shandong TV', '山东卫视'],
+  ['Tianjin TV', '天津卫视'],
+  ['Sichuan Satellite TV', '四川卫视'],
+  ['Jiangxi TV', '江西卫视'],
+  ['Liaoning TV', '辽宁卫视'],
+  ['Yunnan Satellite TV', '云南卫视'],
+  ['Ningxia Satellite Channel', '宁夏卫视'],
+  ['Qinghai TV', '青海卫视'],
+  ['Xizang TV', '西藏卫视'],
+  ['Xizang TV Tibetan', '西藏卫视'],
+  ['Bingtuan Satellite TV', '兵团卫视'],
+  ['Kangba TV', '康巴卫视'],
+  ['Ando TV', '安多卫视'],
+  ['Fujian Straits TV', '福建海峡卫视'],
+  ['Jiangsu Public & News Channel', '江苏公共新闻'],
+  ['Jiangsu Educational Channel', '江苏教育'],
+  ['Jiangsu Sports & Leisure Channel', '江苏体育'],
+  ['Guangzhou TV', '广州综合'],
+  ['Yanbian Satellite TV', '延边卫视'],
+  ['CCTV-Billiards', '央视台球'],
+].map(([alias, name]) => [alias.toLowerCase().replace(/[^a-z0-9]+/g, ''), name]));
+// 地方台常带省份前缀：「江苏南京新闻综合」和「南京新闻综合」是同一台。
+// 只剥省份，且剩余部分不能是「新闻/综合/公共…」这类泛词，避免北京/上海新闻综合撞名。
+const GENERIC_CHANNEL_TERM_RE = /^(?:新闻|综合|公共|生活|都市|经济|财经|影视|电影|电视剧|体育|教育|科教|文体|民生|农业|农村|少儿|纪录|国际|音乐|戏曲|综艺|娱乐|社会|法制|法治|资讯|交通|旅游|购物|党建|政务|地方|中国|中华|全国)/;
+// 「央视综合」这类中文台名与 CCTV-N 是同一频道；顺序重要：长者优先。
+const CCTV_CN_ALIASES = [
+  ['体育赛事', 'cctv5+'], ['赛事', 'cctv5+'], ['中文国际', 'cctv4'], ['农业农村', 'cctv17'],
+  ['社会与法', 'cctv12'], ['奥林匹克', 'cctv16'], ['综合', 'cctv1'], ['财经', 'cctv2'],
+  ['综艺', 'cctv3'], ['体育', 'cctv5'], ['电影', 'cctv6'], ['军事', 'cctv7'], ['农业', 'cctv17'],
+  ['电视剧', 'cctv8'], ['纪录', 'cctv9'], ['科教', 'cctv10'], ['戏曲', 'cctv11'], ['社会', 'cctv12'],
+  ['新闻', 'cctv13'], ['少儿', 'cctv14'], ['音乐', 'cctv15'], ['奥运', 'cctv16'], ['国际', 'cctv4'],
+];
 const LIVE_GROUP_ORDER = new Map(LIVE_GROUP_NAMES.map((name, index) => [name, index]));
 const WEISHI_POPULARITY_RANK = new Map(LIVE_WEISHI_POPULARITY.map((name, index) => [nameKey(name), index]));
 // 央视中文台名 → 频道号（nameKey 只识别 CCTV/CETV 字母数字写法）。
@@ -291,16 +330,52 @@ export function nameKey(value) {
     const plus = /\+|plus/i.test(raw) ? '+' : '';
     return `${cctvMatch[1]}${cctvMatch[2]}${plus}`; // cctv1 / cetv3 / cctv5+
   }
+  // 中文台名「央视综合」「央视国际」→ 与 CCTV-N 同一 key。
+  if (/^央视|^中央/.test(raw)) {
+    for (const [word, key] of CCTV_CN_ALIASES) if (raw.includes(word)) return key;
+  }
   // CGTN / BTV 北京台（无数字或有特殊词）
   if (/^cgtn/.test(raw)) return 'cgtn';
   if (/^btv\b|brtv|北京卫视/.test(raw)) return '北京卫视';
   // 卫视名：提取 "XX卫视" 核心（允许中间有 "BRTV"/"dragon tv" 这类杂质）
   const weishiMatch = raw.match(/([\u4e00-\u9fa5]{2,8}卫视)/);
-  if (weishiMatch) return weishiMatch[1];
+  if (weishiMatch) {
+    // 「四川康巴卫视」/「康巴卫视」归一，避免同一台上游带省份前缀时拆成两张卡。
+    for (const known of LIVE_WEISHI_POPULARITY) {
+      if (known !== weishiMatch[1] && weishiMatch[1].endsWith(known) && weishiMatch[1].length - known.length <= 4) return known;
+    }
+    return weishiMatch[1];
+  }
   // 东方卫视 / Dragon TV 特例
   if (/东方卫视|dragon\s*tv/i.test(raw)) return '东方卫视';
-  // 通用：去空格去标点 → 纯文本 key
-  return raw.replace(/[\s\-_–—·•.,!?()（）\[\]【】]+/g, '').replace(/\d+p?$/, '');
+  // 英文台名别名（Hunan TV → 湖南卫视）
+  const englishKey = raw.replace(/[^a-z0-9]+/g, '');
+  const englishAlias = LIVE_WEISHI_EN_ALIASES.get(englishKey);
+  if (englishAlias) return englishAlias;
+  // 通用：去空格去标点 → 纯文本 key；再剥掉画质/频道后缀，
+  // 让「浙江钱江」「浙江钱江频道」「浙江钱江高清」落到同一个 key。
+  let generic = raw.replace(/[\s\-_–—·•.,!?()（）\[\]【】]+/g, '');
+  for (let i = 0; i < 4; i += 1) {
+    const next = generic
+      .replace(/(?:超高清|高清|标清|超清|蓝光|4k|8k|2k|uhd|fhd|hdr|hd|sd)$/i, '')
+      .replace(/(?:频道|channel)$/i, '');
+    if (next === generic || next.length < 2) break;
+    generic = next;
+  }
+  generic = generic.replace(/\d+p?$/, '');
+  // 「XX新闻综合」与「XX综合」是同一台（地方台综合频道），归一到同一 key。
+  generic = generic.replace(/新闻(?=综合$)/, '');
+  const province = LIVE_PROVINCE_POPULARITY.find((name) => generic.startsWith(name) && generic.length - name.length >= 3);
+  if (province && !GENERIC_CHANNEL_TERM_RE.test(generic.slice(province.length))) {
+    generic = generic.slice(province.length);
+  }
+  return generic;
+}
+
+// 英文台名有中文别名时，展示中文台名（Hunan TV → 湖南卫视）。
+function canonicalDisplayName(value) {
+  const name = String(value || '');
+  return LIVE_WEISHI_EN_ALIASES.get(name.toLowerCase().replace(/[^a-z0-9]+/g, '')) || name;
 }
 
 function httpUrl(value, { media = false } = {}) {
@@ -324,6 +399,8 @@ function httpUrl(value, { media = false } = {}) {
 // 命中这些的频道直接过滤，不进入任何分组。
 const JUNK_NAME_RE = /^(支持作者|打赏|捐赠|赞赏|赞助|作者支持|test|测试|demo|dummy|sample|placeholder|ad$|广告|donate|donation|thanks?|请收藏|扫码|关注|公众号|VX|wx|wechat|qrcode|免费|福利|破解|vip|会员)$/i;
 const JUNK_RAW_GROUP_RE = /(支持作者|打赏|捐赠|赞赏|赞助|公众号|VX|wx|wechat|扫码|免费福利)/i;
+// 部分清单把「生成时间」当台名（如 "2026-08-27 14:06:22"），这类条目只会制造重复卡片。
+const JUNK_DATE_NAME_RE = /^(?:\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}|\d{1,2}\s*[:：]\s*\d{2}(?:\s*[:：]\s*\d{2})?)/;
 
 // 省级/直辖市名：频道名里出现这些 = 地方台，不管 rawGroup 标了什么。
 const PROVINCE_NAMES = ['北京', '天津', '上海', '重庆',
@@ -595,6 +672,106 @@ export function isChannelLineConsistent(name, url) {
   return namePlus === urlPlus;
 }
 
+// 同一路流会以不同台名出现在多个清单（「央视综合」/「CCTV-1」、「湖南卫视」/「Hunan TV」）。
+// 按线路集合重叠度合并：Jaccard ≥ 0.5 视为同一频道，并要求簇内任意两台都达标（完全连接），
+// 避免只靠一条错标线路把不同频道串成大杂烩。
+const LIVE_URL_MERGE_THRESHOLD = 0.5;
+
+function liveLineJaccard(a, b) {
+  if (!a.size || !b.size) return 0;
+  let shared = 0;
+  for (const url of a) if (b.has(url)) shared += 1;
+  if (!shared) return 0;
+  return shared / (a.size + b.size - shared);
+}
+
+function mergeSameStreamChannels(channels) {
+  const list = channels.filter((channel) => channel && channel.lines && channel.lines.length);
+  if (list.length < 2) return channels;
+  const lineSets = list.map((channel) => new Set(channel.lines.map((line) => line.url)));
+  const urlIndex = new Map();
+  lineSets.forEach((set, index) => {
+    for (const url of set) {
+      if (!urlIndex.has(url)) urlIndex.set(url, []);
+      urlIndex.get(url).push(index);
+    }
+  });
+  const pairs = new Map();
+  for (const ids of urlIndex.values()) {
+    for (let x = 0; x < ids.length; x += 1) {
+      for (let y = x + 1; y < ids.length; y += 1) {
+        const i = ids[x];
+        const j = ids[y];
+        const pairKey = i < j ? `${i}:${j}` : `${j}:${i}`;
+        if (pairs.has(pairKey)) continue;
+        const score = liveLineJaccard(lineSets[i], lineSets[j]);
+        if (score >= LIVE_URL_MERGE_THRESHOLD) pairs.set(pairKey, [score, Math.min(i, j), Math.max(i, j)]);
+      }
+    }
+  }
+  if (!pairs.size) return channels;
+  const edges = [...pairs.values()].sort((a, b) => b[0] - a[0] || a[1] - b[1] || a[2] - b[2]);
+  const parent = list.map((_, index) => index);
+  const groups = new Map(list.map((_, index) => [index, [index]]));
+  const find = (start) => {
+    let root = start;
+    while (parent[root] !== root) root = parent[root];
+    let cursor = start;
+    while (parent[cursor] !== root) {
+      const next = parent[cursor];
+      parent[cursor] = root;
+      cursor = next;
+    }
+    return root;
+  };
+  for (const [, i, j] of edges) {
+    const ri = find(i);
+    const rj = find(j);
+    if (ri === rj) continue;
+    const left = groups.get(ri);
+    const right = groups.get(rj);
+    let compatible = true;
+    for (const a of left) {
+      for (const b of right) {
+        if (liveLineJaccard(lineSets[a], lineSets[b]) < LIVE_URL_MERGE_THRESHOLD) { compatible = false; break; }
+      }
+      if (!compatible) break;
+    }
+    if (!compatible) continue;
+    const root = ri < rj ? ri : rj;
+    const child = root === ri ? rj : ri;
+    parent[child] = root;
+    groups.set(root, groups.get(root).concat(groups.get(child)));
+    groups.delete(child);
+  }
+  if (groups.size === list.length) return channels;
+  // 代表台优先取分组明确、名称更完整的那台（垃圾名/缩写名会输给正式台名）。
+  const nameScore = (channel) => (channel.group && channel.group !== '其他' ? 1000 : 0) + String(channel.name || '').length;
+  const replaced = new Set();
+  for (const indexes of groups.values()) {
+    if (indexes.length < 2) continue;
+    const members = indexes.map((index) => list[index]).sort((a, b) => nameScore(b) - nameScore(a));
+    const primary = members[0];
+    const lines = [];
+    for (const member of members) {
+      for (const line of member.lines) {
+        if (lines.some((item) => item.url === line.url)) continue;
+        if (!isChannelLineConsistent(primary.name, line.url)) continue;
+        lines.push(line);
+      }
+    }
+    if (lines.length) primary.lines = lines.slice(0, 5);
+    if (!primary.tvgId) primary.tvgId = (members.find((m) => m.tvgId) || {}).tvgId || '';
+    if (!primary.logo) primary.logo = (members.find((m) => m.logo) || {}).logo || '';
+    if (!primary.group || primary.group === '其他') {
+      const fallback = members.find((m) => m.group && m.group !== '其他');
+      if (fallback) primary.group = fallback.group;
+    }
+    for (const member of members) if (member !== primary) replaced.add(member);
+  }
+  return channels.filter((channel) => !replaced.has(channel));
+}
+
 export function mergeLiveChannels(entries) {
   const byName = new Map();
   const rawGroupMap = new Map(); // key → 该频道出现过的所有上游 rawGroup，用于合并后二次归类
@@ -603,6 +780,7 @@ export function mergeLiveChannels(entries) {
     const url = httpUrl(entry && entry.url, { media: true });
     const key = nameKey(name);
     if (!name || !url || !key) continue;
+    if (JUNK_DATE_NAME_RE.test(name)) continue;
     const entryRawGroup = String((entry && entry.rawGroup) || '').normalize('NFKC').trim();
     if (entryRawGroup) {
       if (!rawGroupMap.has(key)) rawGroupMap.set(key, new Set());
@@ -612,10 +790,10 @@ export function mergeLiveChannels(entries) {
     if (!channel) {
       channel = {
         id: `live-${crypto.createHash('sha1').update(key).digest('hex').slice(0, 16)}`,
-        name,
+        name: canonicalDisplayName(name),
         tvgId: String(entry.tvgId || '').trim(),
         logo: httpUrl(entry.logo),
-        group: entry.group || classifyLiveGroup(name, entry.rawGroup),
+        group: entry.group || classifyLiveGroup(canonicalDisplayName(name), entry.rawGroup),
         lines: [],
       };
       byName.set(key, channel);
@@ -643,7 +821,8 @@ export function mergeLiveChannels(entries) {
     // 每个频道最多保留 5 条线路（避免合并过多垃圾备选）
     if (channel.lines.length > 5) channel.lines = channel.lines.slice(0, 5);
   }
-  return [...byName.values()].sort(compareLiveChannels);
+  // 再按线路集合把「同流不同名」的台合并成一张卡片，多线路保留在 lines 里。
+  return mergeSameStreamChannels([...byName.values()]).sort(compareLiveChannels);
 }
 
 export function queryLiveChannels(channels, { group = '', feature = '', wd = '', page = 1, size = 60 } = {}) {
