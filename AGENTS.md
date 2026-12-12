@@ -92,7 +92,7 @@
 - `FOXCCS_BASE`：狐狸平台接口地址，默认 `https://u.foxccs.com`
 - `FOXCCS_TYPES`：聚合登录开放的渠道白名单，逗号分隔（如 `qq,wx,github`）；留空则开放平台全部渠道。渠道必须在狐狸平台侧登记回调域名
 - 聚合登录回调地址固定为 `<站点>/api/auth/oauth/foxccs/callback`；平台回调不携带 state，只能靠 start 阶段下发的 nonce Cookie 防登录 CSRF
-- 第三方登录只匹配已有账号（身份绑定或邮箱一致），不会自动建号；未注册邮箱提示先用激活码注册。聚合登录平台不返回邮箱，因此第三方身份必须先在账号面板绑定，绑定后才能直接登录
+- 第三方登录优先匹配已绑定身份或同邮箱账号；狐狸聚合平台不返回邮箱，未绑定的第三方身份首次登录会自动建号（用户名取「渠道_uid 片段」，体验 7 天）并绑定，之后同一身份直接登录同一账号。账号面板仍支持手动绑定/解绑
 - `DNSHE_TOKEN`：DNSHE 邮箱（mail.v.cd）OpenAPI Token（Worker secret），与 `DNSHE_MAILBOX_ID` 同时配置后作为首选发信通道
 - `DNSHE_MAILBOX_ID`：DNSHE 发信邮箱的 mailboxId，如 `mbx_...`；免费域名无法在 Resend 验证时用它发信
 - `RESEND_API_KEY`：Resend 邮件服务 API Key（Worker secret），DNSHE 未配置时兜底；两者都缺时线上注册返回 503

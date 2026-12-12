@@ -1156,8 +1156,12 @@
       for (const item of oauthConfig.foxccsTypes) {
         const provider = `foxccs_${item.type}`;
         const hit = bindings.find((b) => b.provider === provider);
-        const row = el('div', { class: 'acct-bind-row' }, [
-          el('span', { class: 'acct-bind-name' }, item.label),
+        const row = el('div', { class: `acct-bind-row${hit ? ' bound' : ''}` }, [
+          el('span', { class: 'acct-bind-main' }, [
+            el('span', { class: `oauth-mark foxccs ${item.type}` }, FOXCCS_MARKS[item.type] || item.label.slice(0, 1)),
+            el('span', { class: 'acct-bind-name' }, item.label),
+          ]),
+          el('span', { class: `acct-bind-state${hit ? ' on' : ''}` }, hit ? '已绑定' : '未绑定'),
           hit
             ? el('button', {
               class: 'btn small ghost',
@@ -1180,8 +1184,12 @@
       }
       for (const item of bindings) {
         if (item.provider === 'google' || item.provider === 'github') {
-          list.appendChild(el('div', { class: 'acct-bind-row' }, [
-            el('span', { class: 'acct-bind-name' }, item.provider === 'google' ? 'Google' : 'GitHub'),
+          list.appendChild(el('div', { class: 'acct-bind-row bound' }, [
+            el('span', { class: 'acct-bind-main' }, [
+              el('span', { class: `oauth-mark ${item.provider}` }, item.provider === 'google' ? 'G' : 'GH'),
+              el('span', { class: 'acct-bind-name' }, item.provider === 'google' ? 'Google' : 'GitHub'),
+            ]),
+            el('span', { class: 'acct-bind-state on' }, '已绑定'),
             el('button', {
               class: 'btn small ghost',
               type: 'button',
@@ -1382,12 +1390,23 @@ function accountCenterCards() {
       auth = { ...me.account, cards: me.cards || [], token: auth.token || me.token };
     } catch (error) { flash(error.message || '账号信息加载失败，显示的是缓存数据', 'warn'); }
     const statusText = auth.status === 'active' ? '正常' : '已停用';
+    const cards = auth.cards || [];
+    const planBadge = auth.permanent
+      ? { text: '永久会员', cls: 'gold' }
+      : auth.expiresAt
+        ? (auth.daysLeft <= 3 ? { text: '即将到期', cls: 'hot' } : { text: '有效会员', cls: 'teal' })
+        : { text: '未开通', cls: 'muted' };
+    const leftDaysText = auth.permanent ? '永久' : auth.expiresAt ? `${auth.daysLeft} 天` : '—';
     const expiryText = auth.permanent
       ? '永久有效'
       : auth.expiresAt
         ? `到期时间：${new Date(auth.expiresAt).toLocaleString()}（剩 ${auth.daysLeft} 天）`
         : '未激活（添加授权码后自动激活）';
     const expiryValueCls = auth.permanent ? 'permanent' : (auth.expiresAt && auth.daysLeft <= 3 ? 'warn' : '');
+    const subText = [
+      auth.id ? `ID ${auth.id}` : '',
+      auth.createdAt ? `加入于 ${new Date(auth.createdAt).toLocaleDateString()}` : '',
+    ].filter(Boolean).join(' · ');
     const cfgUrl = auth.token ? `${location.origin}/api/vod/tvbox?token=${encodeURIComponent(auth.token)}` : '';
     const copyCfg = async () => {
       try { await navigator.clipboard.writeText(cfgUrl); } catch { /* 忽略剪贴板失败 */ }
@@ -1396,19 +1415,36 @@ function accountCenterCards() {
     const err = el('p', { class: 'auth-error' });
     modalCard.appendChild(el('button', { class: 'modal-close', type: 'button', 'aria-label': '关闭', onclick: closeModal }, '×'));
     modalCard.appendChild(el('div', { class: 'acct-view' }, [
-      // 头部：轻量头像 + 账号名 + 状态徽章
+      // 头部：渐变头像 + 账号名 + 徽章 + 账号元信息
       el('div', { class: 'acct-head' }, [
         el('div', { class: 'acct-avatar' }, (auth.username || '趣').slice(0, 1)),
         el('div', { class: 'acct-id' }, [
           el('h3', { class: 'acct-name' }, auth.username || '未命名账号'),
+          subText ? el('p', { class: 'acct-sub' }, subText) : null,
           el('div', { class: 'acct-tags' }, [
             el('span', { class: `acct-badge ${auth.status === 'active' ? 'teal' : 'muted'}` }, statusText),
+            el('span', { class: `acct-badge ${planBadge.cls}` }, planBadge.text),
           ]),
         ]),
       ]),
-      // 会员状态：高亮横幅
+      // 数据三宫格：会员状态 / 剩余时长 / 授权码数量
+      el('div', { class: 'acct-stats' }, [
+        el('div', { class: 'acct-stat' }, [
+          el('span', { class: 'acct-stat-label' }, '会员状态'),
+          el('strong', { class: `acct-stat-value ${auth.status === 'active' ? 'teal' : 'muted'}` }, statusText),
+        ]),
+        el('div', { class: 'acct-stat' }, [
+          el('span', { class: 'acct-stat-label' }, '剩余时长'),
+          el('strong', { class: `acct-stat-value ${expiryValueCls}` }, leftDaysText),
+        ]),
+        el('div', { class: 'acct-stat' }, [
+          el('span', { class: 'acct-stat-label' }, '授权码'),
+          el('strong', { class: 'acct-stat-value' }, `${cards.length} 个`),
+        ]),
+      ]),
+      // 会员有效期横幅
       el('div', { class: 'acct-status' }, [
-        el('span', { class: 'acct-status-label' }, '会员状态'),
+        el('span', { class: 'acct-status-label' }, '会员有效期'),
         el('span', { class: `acct-status-value ${expiryValueCls}` }, expiryText),
       ]),
       // TVBox 配置地址：展示真实地址（账号本人的 token，可直接导入影视仓/TVBox）；无 token 时显示未开通占位
