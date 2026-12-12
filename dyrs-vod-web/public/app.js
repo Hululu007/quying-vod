@@ -130,7 +130,7 @@
     no_account: '第三方账号注册失败，请稍后重试',
     not_activated: '账号未激活或已过期，请使用激活码续期',
     disabled: '账号已停用',
-    not_bound: '该第三方账号尚未绑定本站账号，请先在账号中心绑定',
+    not_bound: '该第三方账号绑定失败，请稍后重试',
     already_bound: '该第三方账号已绑定到其他本站账号',
     login_required: '请先登录本站账号再操作',
     failed: '第三方登录失败，请稍后重试',
@@ -1200,7 +1200,7 @@
       if (!list.childNodes.length) list.appendChild(el('p', { class: 'acct-empty-desc' }, '暂无可绑定的登录方式'));
     };
     wrap.appendChild(list);
-    wrap.appendChild(el('p', { class: 'auth-hint' }, '绑定后可用该第三方账号直接登录本站；解绑不影响账号本身。'));
+    wrap.appendChild(el('p', { class: 'auth-hint' }, '首次用第三方账号登录会自动创建本站账号并绑定；解绑后该第三方账号下次登录会新建一个账号。'));
     wrap.appendChild(err);
     fetch('/api/auth/oauth/bindings', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
       .then((res) => (res.ok ? res.json() : null))
@@ -1534,8 +1534,8 @@ function accountCenterCards() {
 
   // ---- 电视直播：多源频道、HLS 播放与线路自动切换 ----
   const liveState = {
-    group: '', wd: '', pg: 1, size: 60, pagecount: 1, total: 0, totalAll: 0,
-    groups: [], channels: [], current: null, lineIndex: 0,
+    group: '', feature: '', wd: '', pg: 1, size: 60, pagecount: 1, total: 0, totalAll: 0,
+    groups: [], subGroups: [], features: [], channels: [], current: null, lineIndex: 0,
     hls: null, retryTimer: null, watchdog: null, videoCheck: null, stallTimer: null, hlsRetry: 0, failNoted: false, token: 0, request: 0, lineOrder: [],
     health: new Map(), // channel.id → 首线路是否可用（会话内缓存，避免翻页重复探测）
     probeResults: {}, // lineIndex → 线路探测三态：'alive' / 'dead' / 'unknown'；供选线、切线与线路面板标注使用
@@ -2393,10 +2393,43 @@ function accountCenterCards() {
     const items = [{ id: '', name: '全部', count: liveState.totalAll }, ...liveState.groups];
     items.forEach((group) => {
       host.appendChild(el('button', {
-        class: `pill${liveState.group === group.id ? ' active' : ''}`,
-        onclick: () => { liveState.group = group.id; liveState.pg = 1; renderLiveGroupTabs(); loadLiveChannels(); },
+        class: `pill${liveState.group === group.id && !liveState.feature ? ' active' : ''}`,
+        onclick: () => { liveState.group = group.id; liveState.feature = ''; liveState.pg = 1; renderLiveGroupTabs(); loadLiveChannels(); },
       }, `${group.name} ${group.count}`));
     });
+    // 国际、其他两个大组体量大，再按子分类给一层更细的入口。
+    const subHost = document.getElementById('liveSubGroups');
+    if (subHost) {
+      clear(subHost);
+      const parent = liveState.subGroups.find((entry) => entry.parent === liveState.group);
+      const items2 = parent ? parent.items : [];
+      if (items2.length) {
+        subHost.appendChild(el('span', { class: 'live-sub-label' }, '细分'));
+        items2.forEach((item) => {
+          subHost.appendChild(el('button', {
+            class: `pill small${liveState.group === item.id ? ' active' : ''}`,
+            onclick: () => { liveState.group = item.id; liveState.feature = ''; liveState.pg = 1; renderLiveGroupTabs(); loadLiveChannels(); },
+          }, `${item.name} ${item.count}`));
+        });
+      }
+    }
+    const featureHost = document.getElementById('liveFeatures');
+    if (featureHost) {
+      clear(featureHost);
+      liveState.features.forEach((feature) => {
+        featureHost.appendChild(el('button', {
+          class: `pill feature${liveState.feature === feature.id ? ' active' : ''}`,
+          title: feature.desc || '',
+          onclick: () => {
+            liveState.feature = liveState.feature === feature.id ? '' : feature.id;
+            if (liveState.feature) liveState.group = '';
+            liveState.pg = 1;
+            renderLiveGroupTabs();
+            loadLiveChannels();
+          },
+        }, `${feature.name} ${feature.count}`));
+      });
+    }
   }
 
   async function loadLiveGroups() {
@@ -2423,6 +2456,8 @@ function accountCenterCards() {
     clearTimeout(liveWarmTimer);
     liveWarmTimer = null;
     liveState.groups = Array.isArray(data.groups) ? data.groups : [];
+    liveState.subGroups = Array.isArray(data.subGroups) ? data.subGroups : [];
+    liveState.features = Array.isArray(data.features) ? data.features : [];
     liveState.totalAll = Number(data.total) || 0;
     renderLiveGroupTabs();
     if (meta) {
@@ -2441,6 +2476,7 @@ function accountCenterCards() {
     try {
       const params = new URLSearchParams({ pg: String(liveState.pg), size: String(liveState.size), t: String(Date.now()) });
       if (liveState.group) params.set('group', liveState.group);
+      if (liveState.feature) params.set('feature', liveState.feature);
       if (liveState.wd) params.set('wd', liveState.wd);
       const data = await api(`/api/live/channels?${params}`);
       if (request !== liveState.request) return;
@@ -2481,7 +2517,7 @@ function accountCenterCards() {
             logo,
             el('span', { class: 'live-channel-info' }, [
               el('span', { class: 'live-channel-name', title: channel.name }, channel.name),
-              el('span', { class: 'live-channel-meta' }, `${channel.group} · ${channel.lines.length} 条线路`),
+              el('span', { class: 'live-channel-meta' }, `${channel.subGroup || channel.group} · ${channel.lines.length} 条线路`),
             ]),
           ]));
         });
@@ -2553,7 +2589,12 @@ function accountCenterCards() {
       if (event.key === 'Enter') runLiveSearch();
     });
     app.appendChild(el('section', { class: 'cat-panel live-controls' }, [
+      el('div', { class: 'live-feature-bar' }, [
+        el('span', { class: 'live-sub-label' }, '特色频道'),
+        el('div', { class: 'live-group-bar', id: 'liveFeatures' }),
+      ]),
       el('div', { class: 'live-group-bar', id: 'liveGroups' }),
+      el('div', { class: 'live-group-bar live-sub-bar', id: 'liveSubGroups' }),
       el('div', { class: 'live-search-row' }, [
         search,
         el('button', { class: 'btn', onclick: () => { liveState.wd = search.value.trim(); liveState.pg = 1; loadLiveChannels(); } }, '搜索'),

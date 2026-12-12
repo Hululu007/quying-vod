@@ -725,8 +725,32 @@ export class AdminStore {
     return { account: this.getAccount(row.id), token: this._issueToken(row.id, { ua, ip }) };
   }
 
-  // 第三方登录：仅允许已存在（身份已绑定或邮箱匹配）的账号，不自动建号。
-  loginOAuthAccount({ provider, subject, email, emailVerified = false, ua, ip } = {}) {
+  // 第三方身份首次登录且未绑定账号时自动建号。
+  // 有邮箱用邮箱前缀做用户名；聚合登录没有邮箱，用「渠道_uid 片段」。
+  // 无邮箱时 email/email_key 必须为 NULL，否则多个空串会撞唯一索引。
+  _provisionOAuthAccount({ provider, subject, email }) {
+    const emailValue = email || '';
+    const channel = provider.startsWith('foxccs_') ? provider.slice(7) : provider;
+    const uidPart = String(subject).replace(/[^A-Za-z0-9]/g, '').toLowerCase().slice(0, 8);
+    const rawBase = emailValue ? emailValue.split('@')[0] : `${channel}_${uidPart}`;
+    let base = rawBase.replace(/[^A-Za-z0-9_]/g, '').slice(0, 16);
+    if (base.length < 3) base = `${channel}_user`.slice(0, 16);
+    let username = base;
+    let suffix = 0;
+    while (this.db.prepare('SELECT 1 AS x FROM accounts WHERE username_key = ?').get(username.toLowerCase())) {
+      username = `${base}${suffix += 1}`;
+    }
+    const passwordHash = hashPassword(crypto.randomBytes(32).toString('hex'));
+    const info = this.db.prepare(`INSERT INTO accounts
+      (username, username_key, password_hash, status, permanent, expires_at, note, created_at, email, email_key, email_verified)
+      VALUES (?, ?, ?, 'active', 0, ?, '', ?, ?, ?, ?)`)
+      .run(username, username.toLowerCase(), passwordHash, now() + 1 * DAY_MS, now(),
+        emailValue || null, emailValue || null, emailValue ? 1 : 0);
+    return this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(Number(info.lastInsertRowid));
+  }
+
+  // 第三方登录：已绑定身份直接登录；未绑定时按邮箱匹配已有账号，autoProvision 允许自动建号。
+  loginOAuthAccount({ provider, subject, email, emailVerified = false, ua, ip, autoProvision = false } = {}) {
     const prov = oauthProviderKey(provider);
     const sub = str(subject, 128);
     if (!prov || !sub) throw new Error('第三方账号信息不完整');
@@ -736,30 +760,13 @@ export class AdminStore {
        WHERE o.provider = ? AND o.subject = ?`,
     ).get(prov, sub);
     if (!row) {
-      if (!emailValue) {
+      if (!emailValue && !autoProvision) {
         const error = new Error('第三方账号未提供已验证邮箱');
         error.code = 'OAUTH_NO_EMAIL';
         throw error;
       }
-      row = this.db.prepare('SELECT * FROM accounts WHERE email_key = ?').get(emailValue);
-      if (!row) {
-        // 第三方账号未绑定且邮箱尚未注册：自动建号，第三方已验证邮箱，直接激活并给予 30 天试用期。
-        const baseName = emailValue.split('@')[0] || 'oauth';
-        let username = baseName;
-        let suffix = 0;
-        while (this.db.prepare('SELECT 1 AS x FROM accounts WHERE username_key = ?').get(username.toLowerCase())) {
-          username = `${baseName}${suffix += 1}`;
-        }
-        const passwordHash = hashPassword(crypto.randomBytes(32).toString('hex'));
-        const info = this.db.prepare(`INSERT INTO accounts
-          (username, username_key, password_hash, status, permanent, expires_at, note, created_at, email, email_key, email_verified)
-          VALUES (?, ?, ?, 'active', 0, ?, '', ?, ?, ?, 1)`)
-          .run(username, username.toLowerCase(), passwordHash, now() + 1 * DAY_MS, now(), emailValue, emailValue);
-        row = this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(Number(info.lastInsertRowid));
-        this.db.prepare(`INSERT OR IGNORE INTO account_oauth
-          (provider, subject, account_id, email, created_at) VALUES (?, ?, ?, ?, ?)`)
-          .run(prov, sub, Number(row.id), emailValue, now());
-      }
+      if (emailValue) row = this.db.prepare('SELECT * FROM accounts WHERE email_key = ?').get(emailValue);
+      if (!row) row = this._provisionOAuthAccount({ provider: prov, subject: sub, email: emailValue });
       this.db.prepare(`INSERT OR IGNORE INTO account_oauth
         (provider, subject, account_id, email, created_at) VALUES (?, ?, ?, ?, ?)`)
         .run(prov, sub, Number(row.id), emailValue, now());

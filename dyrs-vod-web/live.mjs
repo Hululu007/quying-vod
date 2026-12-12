@@ -7,6 +7,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url || 'file:///bundle/
 
 export const LIVE_GROUP_NAMES = ['央视', '卫视', '地方', '体育', '影视', '少儿', '港澳台', '国际', '其他'];
 
+// 国际、其他两个大组体量大且内容混杂，再切一层子分类，查询与展示都按子分类过滤。
+// 体育/少儿等频道已被基础分类器归到对应大组，国际组只保留境外频道才有的细分口径。
+export const LIVE_GROUP_SUBGROUPS = {
+  国际: ['国际新闻', '国际影视', '国际音乐', '国际科教', '国际生活'],
+  其他: ['市县', '专业', '游戏'],
+};
+export const LIVE_SUBGROUP_NAMES = [...new Set(Object.values(LIVE_GROUP_SUBGROUPS).flat())];
+export const LIVE_ALL_GROUP_NAMES = [...LIVE_GROUP_NAMES, ...LIVE_SUBGROUP_NAMES];
+
 // ---- 频道排序：分组顺序 → 健康状态（正常 > 未知 > 异常）→ 国内用户收视习惯 ----
 // 卫视热度表：主流卫视在前，地方/少数民族语卫视在后；未列出的卫视按名称排在之后。
 export const LIVE_WEISHI_POPULARITY = [
@@ -348,6 +357,21 @@ const KIDS_RE = /(少儿|少兒|儿童|兒童|卡通|动画|動畫|幼儿|幼兒
 // 影视/电影
 const MOVIES_RE = /(影视|影視|电影|電影|影院|剧场|劇場|影院|劇院|movies?|films?|cinema|hbo|showtime|starz)/i;
 
+// ---- 国际组子分类 ----
+const INTL_NEWS_RE = /(news|新闻|新聞|時事|时事|al[\s._-]*jazeera|aljazeera|al[\s._-]*arabiya|al[\s._-]*alamia|hiwar|bbc|cnn|sky\s*news|ndtv|wion|arirang|anc\b|abc\b|cbs\b|nbc\b|fox\s*news|euronews|france\s*24|dw\b|deutsche\s*welle|nhk|ptv|rtl\b|zee\s*news|news\s*first|africanews)/i;
+const INTL_KIDS_RE = /(cartoon|nickelodeon|disney|boomerang|baby\s*tv|cbeebies|kids?|toon|animation|nick\s*jr|pocoyo|bebetoon|mitan?zu|少儿|少兒|儿童|兒童|卡通|动画|動畫)/i;
+const INTL_SPORTS_RE = /(espn|nba\b|nfl\b|nhl\b|mlb\b|sky\s*sports|bein|tnt\s*sports|ten\s*sports|supersport|golf\s*tv|fight\s*tv|ufc|boxing|racing|f1\b|formula\s*1|olympic|体育|體育|足球|籃球|篮球|网球|網球|赛车|賽車|斯诺克)/i;
+const INTL_MOVIE_RE = /(movies?|films?|cinema|hbo|showtime|starz|\bamc\b|a&e|axn|sundance|hallmark|lifetime\s*tv|paramount|screen|电影|電影|影院|剧场|劇場|劇院|电视剧|劇集|drama\s*tv|serie|mystery\s*tv)/i;
+const INTL_MUSIC_RE = /(music|mtv|vh1|jazz|hip\s*hop|rock\s*tv|pop\s*tv|muzik|音乐|音樂|樂園|dance|4\s*fun|muz|melody|mezzo|\bfm\b|stereo|mooz|muzik|sangeet|song|rap|beat|k-?pop|now\s*\d+|now\s*(70s|80s|90s)|hitradio|radio)/i;
+const INTL_DOC_RE = /(discovery|national\s*geographic|nat\s*geo|history\s*channel|animal\s*planet|travel\s*channel|science\s*channel|documentary|food\s*network|科教|紀錄|纪录|紀實|纪实|人文|地理|自然|探索)/i;
+const INTL_LIFE_RE = /(lifestyle|home\s*tv|cooking|food|travel|game|gaming|reality|fashion|shopping|religion|life\s*tv|生活|購物|购物|游戏|遊戲|宗教|時尚|时尚|健康)/i;
+
+// ---- 其他组子分类 ----
+// 市县台多为「XX一套/二套/XX公共/XX综合」这类结尾，央媒专业台则用另一套关键词。
+const CITY_COUNTY_TAIL_RE = /(一套|二套|三套|四套|二台|三台|公共|社教|民社|综合|综合频道|资讯|三农|党建|视窗|图文|民生|都市|农村|乡村|生活|电视台|广播电视台)$/;
+const PRO_CHANNEL_RE = /(纪录|紀錄|纪实|紀實|科教|教育|财经|財經|证券|證券|理财|理財|法治|法律|戏曲|戲曲|梨园|文艺|文藝|艺术|藝術|音乐|音樂|购物|購物|生活时尚|医学|醫學|健康|农业|農業|军事|軍事|城乡|城鄉|气象|氣象|旅游|人文|地理|发现|發現|国视|國視|金鹰|金鷹|华数|華數|风尚|風尚|家有|耀才|谈判|談判|智慧|继续教育|七彩|笑看风云|睛彩|求索|职场|職場|理想生活|星火|见证|调查|思想)/;
+const GAME_CHANNEL_RE = /(游戏|遊戲|电竞|電競|弈坛|弈壇|game\s*tv|esports)/i;
+
 // 地方台命名特征：县/区级台名往往不含省名，靠后缀识别。
 // 放在央视/港澳台/卫视之后判定，避免误伤 CCTV-1综合、凤凰新闻等。
 const LOCAL_NAME_RE = /(新闻综合|综合频道|公共频道|都市频道|生活频道|民生频道|文旅频道|广播电视台$|电视台$)/;
@@ -416,6 +440,94 @@ export function classifyLiveGroup(name, rawGroup = '') {
   if (/^[\x00-\x7f]+$/.test(cleanName) || /international|documentary|music|general|entertainment|lifestyle|religion|travel|education|culture|business|weather/i.test(cleanName)) return '国际';
 
   return '其他';
+}
+
+// 国际、其他两个大组再细分：只按台名判断，老快照（未刷新）也能立刻用上新的分类。
+export function classifyLiveSubGroup(name, parent) {
+  const clean = String(name || '').normalize('NFKC').trim();
+  if (!clean) return '';
+  if (parent === '国际') {
+    if (INTL_KIDS_RE.test(clean)) return '国际少儿';
+    if (INTL_SPORTS_RE.test(clean)) return '国际体育';
+    if (INTL_MOVIE_RE.test(clean)) return '国际影视';
+    if (INTL_MUSIC_RE.test(clean)) return '国际音乐';
+    if (INTL_DOC_RE.test(clean)) return '国际科教';
+    if (INTL_NEWS_RE.test(clean)) return '国际新闻';
+    if (INTL_LIFE_RE.test(clean)) return '国际生活';
+    return '';
+  }
+  if (parent === '其他') {
+    if (GAME_CHANNEL_RE.test(clean)) return '游戏';
+    if (CITY_COUNTY_TAIL_RE.test(clean)) return '市县';
+    if (PRO_CHANNEL_RE.test(clean)) return '专业';
+    return '';
+  }
+  return '';
+}
+
+// 频道的生效分组：国际/其他先落到子分类，没有子分类时保留原组。
+export function effectiveLiveGroup(channel) {
+  const base = String((channel && channel.group) || '').trim();
+  if (base === '国际' || base === '其他') {
+    return classifyLiveSubGroup(channel && channel.name, base) || base;
+  }
+  return base;
+}
+
+// 特色频道：跨大组的精选集合。groups=整组收录；re=按台名收录，onlyIn 限定只收录这些大组的频道
+// （境外关键词不能套到中文台上，否则「环球要闻」会把中文台也卷进来）。
+export const LIVE_FEATURE_GROUPS = [
+  { id: 'world-news', name: '环球要闻', desc: 'BBC、CNN、半岛、法广等海外新闻台，滚动播报世界要闻。', groups: [], onlyIn: ['国际'], re: INTL_NEWS_RE },
+  { id: 'cinema', name: '影视剧场', desc: '央视影视频道与海外院线台，剧集电影轮番上映。', groups: ['影视'], onlyIn: ['国际'], re: INTL_MOVIE_RE },
+  { id: 'sports', name: '赛事频道', desc: '央视体育与海外赛事台，足球篮球全天候直播。', groups: ['体育'], onlyIn: ['国际'], re: INTL_SPORTS_RE },
+  { id: 'kids', name: '少儿动画', desc: '央视少儿、卡通、迪士尼与尼克，动画亲子一起看。', groups: ['少儿'], onlyIn: ['国际'], re: INTL_KIDS_RE },
+  { id: 'asia-drama', name: '亚洲剧集', desc: '港澳台与亚洲剧集频道，熟悉剧集换个荧幕追。', groups: ['港澳台'], onlyIn: ['国际', '港澳台'], re: /(dramatic|drama|astro|\bmbc\b|rotana|\bosn\b|star\s*plus|\bzee\b|sony|shemaroo|tv\s*tokyo|bs\s*tv|\btbs\b|woofer|netv|waak)/i },
+  { id: 'city-local', name: '市县地方', desc: '省市与地市县市台，看身边正在发生的事。', groups: ['地方'], re: CITY_COUNTY_TAIL_RE },
+  { id: 'doc', name: '人文纪录', desc: '探索频道、国家地理与央视纪录，看世界的另一种打开方式。', groups: [], onlyIn: ['国际', '其他'], re: INTL_DOC_RE },
+  { id: 'music', name: '音乐现场', desc: 'MTV、音乐电台与现场演出，让耳朵也放松一下。', groups: [], onlyIn: ['国际'], re: INTL_MUSIC_RE },
+  { id: 'finance', name: '财经证券', desc: '财经与证券频道，行情与解读同步跟进。', groups: [], re: /(财经|財經|证券|證券|股市|理财|理財|cnbc|bloomberg|nasdaq|market\s*watch|money\s*tv|trading|耀才)/i },
+  { id: 'opera', name: '戏曲文艺', desc: '戏曲、梨园与文艺频道，国粹与舞台一次看够。', groups: [], re: /(戏曲|戲曲|梨园|京剧|文艺|文藝|艺术|藝術|国戏|七彩戲劇|opera)/i },
+  { id: 'life-shop', name: '生活购物', desc: '生活时尚与购物频道，看好物也看生活。', groups: [], re: /(购物|購物|生活时尚|风尚购物|風尚购物|家有购物|美食|烹饪|厨房|健康|养生|旅游|qvc|购物台|shop)/i },
+  { id: 'game', name: '游戏竞技', desc: '游戏风云与电竞频道，赛事解说别错过。', groups: [], re: GAME_CHANNEL_RE },
+  { id: 'uhd', name: '4K 超清', desc: '4K 与超高清频道，画质党的心头好。', groups: [], re: /(4k|8k|uhd|超高清|纯享|蓝光)/i },
+];
+
+export function liveFeatureIds(channel) {
+  const name = String((channel && channel.name) || '');
+  const group = String((channel && channel.group) || '');
+  const ids = [];
+  for (const feature of LIVE_FEATURE_GROUPS) {
+    const byGroup = feature.groups.includes(group);
+    const byName = feature.re.test(name) && (!feature.onlyIn || feature.onlyIn.includes(group));
+    if (byGroup || byName) ids.push(feature.id);
+  }
+  return ids;
+}
+
+// 分组统计：父组（国际/其他）含子分类数量，子分类单独给一份。
+export function liveGroupCounts(channels) {
+  const list = channels || [];
+  const effective = list.map((channel) => effectiveLiveGroup(channel));
+  const groups = LIVE_GROUP_NAMES.map((name) => {
+    const subs = LIVE_GROUP_SUBGROUPS[name] || [];
+    const count = effective.reduce((sum, group) => (group === name || subs.includes(group) ? sum + 1 : sum), 0);
+    return { id: name, name, count };
+  }).filter((group) => group.count > 0);
+  const subGroups = Object.entries(LIVE_GROUP_SUBGROUPS).map(([parent, ids]) => ({
+    parent,
+    items: ids.map((id) => ({ id, name: id, count: effective.filter((group) => group === id).length })).filter((item) => item.count > 0),
+  })).filter((entry) => entry.items.length);
+  return { groups, subGroups };
+}
+
+export function liveFeatureCounts(channels) {
+  const list = channels || [];
+  return LIVE_FEATURE_GROUPS.map((feature) => ({
+    id: feature.id,
+    name: feature.name,
+    desc: feature.desc,
+    count: list.filter((channel) => liveFeatureIds(channel).includes(feature.id)).length,
+  })).filter((feature) => feature.count > 0);
 }
 
 function splitExtinf(line) {
@@ -534,16 +646,29 @@ export function mergeLiveChannels(entries) {
   return [...byName.values()].sort(compareLiveChannels);
 }
 
-export function queryLiveChannels(channels, { group = '', wd = '', page = 1, size = 60 } = {}) {
+export function queryLiveChannels(channels, { group = '', feature = '', wd = '', page = 1, size = 60 } = {}) {
   const pageSize = Math.max(1, Math.min(100, Number.parseInt(size, 10) || 60));
   const key = nameKey(wd);
-  const filtered = (channels || []).filter((channel) =>
-    (!group || channel.group === group) && (!key || nameKey(channel.name).includes(key)));
+  const groupFilter = String(group || '').trim();
+  const featureFilter = String(feature || '').trim();
+  const subs = LIVE_GROUP_SUBGROUPS[groupFilter] || [];
+  const filtered = (channels || []).filter((channel) => {
+    if (featureFilter) {
+      if (!liveFeatureIds(channel).includes(featureFilter)) return false;
+    } else if (groupFilter) {
+      const effective = effectiveLiveGroup(channel);
+      if (effective !== groupFilter && !subs.includes(effective)) return false;
+    }
+    return !key || nameKey(channel.name).includes(key);
+  });
   const total = filtered.length;
   const pagecount = Math.max(1, Math.ceil(total / pageSize));
   const current = Math.max(1, Math.min(pagecount, Number.parseInt(page, 10) || 1));
   return {
-    list: filtered.slice((current - 1) * pageSize, current * pageSize),
+    list: filtered.slice((current - 1) * pageSize, current * pageSize).map((channel) => ({
+      ...channel,
+      subGroup: classifyLiveSubGroup(channel.name, channel.group),
+    })),
     total,
     page: current,
     pagecount: pagecount,
@@ -745,12 +870,14 @@ export class LiveCollector {
     if (deferredCustom.length) entries.push(...deferredCustom);
     if (!entries.length) throw new Error('所有直播清单源暂不可用');
     const channels = mergeLiveChannels(entries);
-    const groups = LIVE_GROUP_NAMES.map((name) => ({ id: name, name, count: channels.filter((channel) => channel.group === name).length })).filter((group) => group.count > 0);
+    const counts = liveGroupCounts(channels);
     return {
       updatedAt: new Date().toISOString(),
       stale: allRemoteDown,
       channels,
-      groups,
+      groups: counts.groups,
+      subGroups: counts.subGroups,
+      features: liveFeatureCounts(channels),
       sources: this.sources.map((source) => sources.find((item) => item.url === source.url)).concat(sources.filter((item) => item.local)),
     };
   }

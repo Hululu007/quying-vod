@@ -39,10 +39,10 @@ test('callback 流程：校验 nonce、换 social_uid、绑定或登录', () => 
   assert.match(server, /act: 'callback', type, code/);
   assert.match(server, /const subject = String\(data\.social_uid \|\| ''\)\.trim\(\)/);
   assert.match(server, /const provider = `foxccs_\$\{type\}`/);
-  // 绑定模式写绑定表，普通模式只允许已绑定身份登录（平台不提供邮箱，不能自动建号）。
+  // 绑定模式写绑定表，普通模式首次登录自动建号并绑定（平台不提供邮箱）。
   assert.match(server, /bindOAuthAccount\(\{ provider, subject, email: '', accountId: account\.id \}\)/);
-  assert.match(server, /findOAuthAccount\(provider, subject\)[\s\S]{0,120}not_bound/);
-  assert.match(server, /loginOAuthAccount\(\{[\s\S]{0,200}provider,[\s\S]{0,80}subject,/);
+  assert.match(server, /loginOAuthAccount\(\{[\s\S]{0,200}autoProvision: true/);
+  assert.doesNotMatch(server, /oauth_error=not_bound/);
 });
 
 test('绑定列表与解绑接口只作用于当前账号', () => {
@@ -58,6 +58,9 @@ test('存储层支持 foxccs 渠道且绑定冲突会报错', () => {
   assert.match(admin, /findOAuthAccount\(provider, subject\)/);
   assert.match(admin, /listOAuthBindings\(accountId\)/);
   assert.match(admin, /unbindOAuthAccount\(\{ provider, subject, accountId \}/);
+  // 无邮箱的第三方身份首次登录要能自动建号。
+  assert.match(admin, /_provisionOAuthAccount\(/);
+  assert.match(admin, /autoProvision = false/);
 });
 
 test('Postgres 存储与 SQLite 白名单同步实现绑定方法', () => {
@@ -69,6 +72,10 @@ test('Postgres 存储与 SQLite 白名单同步实现绑定方法', () => {
   assert.match(pg, /async listOAuthBindings\(accountId\)/);
   assert.match(pg, /async unbindOAuthAccount\(\{ provider, subject, accountId \}/);
   assert.match(pg, /OAUTH_ALREADY_BOUND/);
+  assert.match(pg, /async _provisionOAuthAccount\(/);
+  assert.match(pg, /autoProvision = false/);
+  // 并发首次登录时靠唯一键回读，避免重复建号。
+  assert.match(pg, /ON CONFLICT \(provider, subject\) DO NOTHING RETURNING account_id/);
   // SQLite 降级走 ADMIN_METHODS 白名单，漏登记会让接口直接 500。
   assert.match(dbLayer, /'findOAuthAccount', 'bindOAuthAccount', 'listOAuthBindings', 'unbindOAuthAccount'/);
 });
@@ -129,6 +136,23 @@ test('存储层绑定/冲突/解绑全链路（SQLite 实测）', async () => {
 
     // 非法 provider 直接拒绝
     assert.throws(() => store.bindOAuthAccount({ provider: 'evil', subject: 'X', accountId: alice.id }));
+
+    // 未绑定的第三方身份首次登录：自动建号并绑定
+    const created = store.loginOAuthAccount({ provider: 'foxccs_wx', subject: 'UID-NEW', autoProvision: true });
+    assert.ok(created.token);
+    assert.ok(created.account.id);
+    assert.equal(store.findOAuthAccount('foxccs_wx', 'UID-NEW').id, created.account.id);
+    // 再次登录复用同一账号，不重复建号
+    const again = store.loginOAuthAccount({ provider: 'foxccs_wx', subject: 'UID-NEW', autoProvision: true });
+    assert.equal(again.account.id, created.account.id);
+    // 同渠道不同 UID 是不同账号
+    const other = store.loginOAuthAccount({ provider: 'foxccs_wx', subject: 'UID-OTHER', autoProvision: true });
+    assert.notEqual(other.account.id, created.account.id);
+    // 未开启 autoProvision 时仍然拒绝无邮箱登录
+    assert.throws(
+      () => store.loginOAuthAccount({ provider: 'foxccs_sina', subject: 'UID-X' }),
+      (error) => error.code === 'OAUTH_NO_EMAIL',
+    );
   } finally {
     try { store.db.close(); } catch { /* ignore */ }
     fsMod.rmSync(dir, { recursive: true, force: true });
@@ -136,6 +160,6 @@ test('存储层绑定/冲突/解绑全链路（SQLite 实测）', async () => {
 });
 
 test('静态资源版本串随前端改动更新', () => {
-  assert.match(index, /app\.js\?v=20261212e/);
-  assert.match(index, /styles\.css\?v=20261212c/);
+  assert.match(index, /app\.js\?v=20261213b/);
+  assert.match(index, /styles\.css\?v=20261213a/);
 });

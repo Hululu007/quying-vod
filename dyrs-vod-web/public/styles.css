@@ -565,6 +565,13 @@ table.docs tr.docs-group td { background: var(--bg-soft); color: var(--text-dim)
 .live-meta { margin-top: 14px; color: var(--text-dim); font-size: 12px; line-height: 1.7; }
 .live-controls { margin-bottom: 18px; }
 .live-group-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.live-feature-bar { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
+.live-feature-bar .live-group-bar { flex: 1; }
+.live-sub-bar:empty { display: none; }
+.live-sub-bar { margin-top: 10px; }
+.live-sub-label { flex-shrink: 0; padding: 6px 10px; border-radius: 8px; font-size: 12px; color: var(--accent); background: rgba(201, 163, 92, .12); letter-spacing: .04em; }
+.pill.small { padding: 5px 11px; font-size: 12px; }
+.pill.feature { border-style: dashed; }
 .live-search-row { display: flex; gap: 10px; margin-top: 16px; padding-top: 16px; border-top: 1px dashed rgba(255,255,255,.08); }
 .live-search-row input { flex: 1; min-width: 0; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-soft); color: var(--text); outline: none; }
 .live-search-row input:focus { border-color: var(--accent); }

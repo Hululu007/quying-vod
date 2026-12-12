@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_LIVE_SOURCES, LIVE_EPG_URL, LIVE_GROUP_NAMES, LiveCollector, applyLiveHealth, buildLiveM3U, buildLiveMiniM3U, parseM3U, queryLiveChannels, readLocalLiveSources, sortLiveM3UText } from './live.mjs';
+import { DEFAULT_LIVE_SOURCES, LIVE_EPG_URL, LIVE_ALL_GROUP_NAMES, LIVE_FEATURE_GROUPS, LiveCollector, applyLiveHealth, buildLiveM3U, buildLiveMiniM3U, liveFeatureCounts, liveGroupCounts, parseM3U, queryLiveChannels, readLocalLiveSources, sortLiveM3UText } from './live.mjs';
 import { isWorkers, ENV, httpGetText as runtimeGetText, httpPostJson as runtimePostJson, readAssetText } from './runtime.mjs';
 
 // Workers 打包后 import.meta.url 可能为空，这里给出可用的兜底目录。
@@ -149,7 +149,7 @@ const GITHUB_CLIENT_SECRET = String(ENV.GITHUB_CLIENT_SECRET || '').trim();
 const OAUTH_STATE_COOKIE = 'qy_oauth';
 // 狐狸聚合登录（u.foxccs.com）：一套 appid/appkey 打通 QQ/微信/微博/百度/抖音等渠道。
 // 平台回调不携带 state，只能靠 start 阶段下发的 nonce Cookie 防登录 CSRF；
-// 平台也不返回邮箱，所以第三方身份必须先在账号面板绑定，绑定后才能直接登录本站。
+// 平台也不返回邮箱，首次登录会自动建号并绑定该第三方身份，之后直接登录同一账号。
 const FOXCCS_BASE = String(ENV.FOXCCS_BASE || 'https://u.foxccs.com').replace(/\/+$/, '');
 const FOXCCS_APPID = String(ENV.FOXCCS_APPID || '').trim();
 const FOXCCS_APPKEY = String(ENV.FOXCCS_APPKEY || '').trim();
@@ -3152,17 +3152,13 @@ async function handleFoxccsCallback(req, res, url) {
       oauthRedirect(res, '/?oauth=bound');
       return;
     }
-    // 平台不提供邮箱，身份必须先绑定到本站账号才能登录。
-    const bound = await STORES.adminStore.findOAuthAccount(provider, subject);
-    if (!bound) {
-      oauthRedirect(res, '/?oauth_error=not_bound');
-      return;
-    }
+    // 平台不提供邮箱：未绑定的第三方身份首次登录时自动建号并绑定，之后复用同一账号。
     const result = await STORES.adminStore.loginOAuthAccount({
       provider,
       subject,
       email: '',
       emailVerified: false,
+      autoProvision: true,
       ua: String(req.headers['user-agent'] || ''),
       ip: clientIp(req),
     });
@@ -4825,22 +4821,28 @@ async function handleRequest(req, res) {
       return;
     }
     if (p === '/api/live/groups') {
-      // 直播快照会随采集刷新变化，必须实时：禁用边缘/浏览器缓存，避免前端拿到上一版分组数字。
+      // 分组数字按当前快照实时统计：老快照也能立刻套用新的子分类与特色频道口径。
+      const counts = liveGroupCounts(snapshot.channels);
       sendJson(res, 200, {
         ok: true,
         total: snapshot.channels.length,
         updatedAt: snapshot.updatedAt,
         stale: snapshot.stale,
-        groups: snapshot.groups,
+        groups: counts.groups,
+        subGroups: counts.subGroups,
+        features: liveFeatureCounts(snapshot.channels),
         sources: snapshot.sources,
       });
       return;
     }
     if (p === '/api/live/channels') {
       const group = String(url.searchParams.get('group') || '').trim();
-      if (group && !LIVE_GROUP_NAMES.includes(group)) { sendJson(res, 400, { ok: false, error: 'unknown live group' }); return; }
+      if (group && !LIVE_ALL_GROUP_NAMES.includes(group)) { sendJson(res, 400, { ok: false, error: 'unknown live group' }); return; }
+      const feature = String(url.searchParams.get('feature') || '').trim();
+      if (feature && !LIVE_FEATURE_GROUPS.some((item) => item.id === feature)) { sendJson(res, 400, { ok: false, error: 'unknown live feature' }); return; }
       const result = queryLiveChannels(snapshot.channels, {
         group,
+        feature,
         wd: String(url.searchParams.get('wd') || '').trim().slice(0, 60),
         page: url.searchParams.get('pg'),
         size: url.searchParams.get('size'),
