@@ -1419,10 +1419,8 @@ function accountCenterCards() {
       auth.id ? `ID ${auth.id}` : '',
       auth.createdAt ? `加入于 ${new Date(auth.createdAt).toLocaleDateString()}` : '',
     ].filter(Boolean).join(' · ');
-    const cfgUrl = auth.token ? `${location.origin}/api/vod/tvbox?token=${encodeURIComponent(auth.token)}` : '';
-    const copyCfg = async () => {
-      try { await navigator.clipboard.writeText(cfgUrl); } catch { /* 忽略剪贴板失败 */ }
-    };
+    // 已激活的会员不再展示授权码明文，减少卡密泄露面。
+    const activated = Boolean(auth.permanent || (auth.expiresAt && Number(auth.daysLeft) > 0));
     const renew = el('input', { placeholder: '输入新授权码/激活码，保存后自动续期', maxlength: '64' });
     const err = el('p', { class: 'auth-error' });
     modalCard.appendChild(el('button', { class: 'modal-close', type: 'button', 'aria-label': '关闭', onclick: closeModal }, '×'));
@@ -1459,17 +1457,8 @@ function accountCenterCards() {
         el('span', { class: 'acct-status-label' }, '会员有效期'),
         el('span', { class: `acct-status-value ${expiryValueCls}` }, expiryText),
       ]),
-      // TVBox 配置地址：展示真实地址（账号本人的 token，可直接导入影视仓/TVBox）；无 token 时显示未开通占位
-      el('div', { class: 'acct-block' }, [
-        el('h4', { class: 'acct-block-title' }, 'TVBox 配置地址'),
-        cfgUrl
-          ? [el('code', { class: 'acct-code' }, cfgUrl), el('div', { class: 'acct-row' }, [
-            el('button', { class: 'btn small ghost', type: 'button', onclick: copyCfg }, '复制配置地址'),
-          ])]
-          : [el('p', { class: 'acct-empty-desc' }, '未开通 · 登录后自动生成带授权令牌的配置地址')],
-      ]),
-      // 我的授权码（只读置灰，点「修改」可编辑）
-      el('div', { class: 'acct-block' }, [
+      // 我的授权码（只读置灰，点「修改」可编辑）；已激活后隐藏，仅保留续期入口
+      activated ? null : el('div', { class: 'acct-block' }, [
         el('h4', { class: 'acct-block-title' }, '我的授权码'),
         accountCenterCards(),
       ]),
