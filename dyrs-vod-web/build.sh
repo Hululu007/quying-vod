@@ -6,7 +6,14 @@ cd "$(dirname "$0")"
 
 rm -rf dist
 mkdir -p dist
-cp package.json package-lock.json server.mjs live.mjs runtime.mjs password.mjs catalog-store.mjs admin-store.mjs pg-store.mjs db-layer.mjs sqlite-compat.mjs dist/
+cp package.json package-lock.json dist/
+# 复制全部运行时模块（测试文件除外），避免新增模块时漏拷导致部署缺文件
+for f in *.mjs; do
+  case "$f" in
+    *.test.mjs) continue ;;
+  esac
+  cp "$f" dist/
+done
 cp -R public dist/public
 cp -R assets dist/assets
 cp -R tools dist/tools

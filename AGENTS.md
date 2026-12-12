@@ -17,8 +17,9 @@
 - `dyrs-vod-web/sqlite-compat.mjs`：`node:sqlite` 驱动封装（pragma/exec/prepare/transaction）
 - `dyrs-vod-web/public/`：前端静态页（`index.html`、`app.js`、`styles.css`、`admin.html`、`admin.js`、`admin.css`、`favicon.svg`、自托管的播放器 `hls.min.js`）
 - `dyrs-vod-web/wrangler.jsonc`：Cloudflare Worker 入口与绑定（Static Assets、Hyperdrive、KV、Cron）
-- `dyrs-vod-web/build.sh`：构建到 `dist/`；`dyrs-vod-web/run.sh`：启动脚本（支持 `-p`，默认 `PORT=8000`）
-- 根 `.coze` / `dyrs-vod-web/.coze`：Coze 平台入口（`project_type = "backend"`，不可预览、无 `[dev]`；`[subprojects].path = ["dyrs-vod-web"]` 层入子项目，部署经 `dyrs-vod-web/build.sh` → `dist/run.sh -p 5000`，保留原 `sub_id = e6f311f5`）；正式生产部署仍走 Cloudflare Workers
+- `dyrs-vod-web/build.sh`：构建到 `dist/`（复制全部非 `*.test.mjs` 运行时模块 + `public/` + `assets/` + `tools/`，再装生产依赖）；`dyrs-vod-web/run.sh` 生产启动（支持 `-p`，默认 `PORT=8000`）；`dyrs-vod-web/run-preview.sh` 平台预览启动（`env -i` 清空环境变量强制 SQLite，端口 5000）
+- `dyrs-vod-web/card-renew.mjs`：卡密/续期天数工具（`pg-store`、`server` 依赖）；`dyrs-vod-web/live-verify.mjs`：直播线路手工核验脚本；`dyrs-vod-web/worker.mjs`：Cloudflare Worker 独立入口
+- 根 `.coze` / `dyrs-vod-web/.coze`：Coze 平台入口（`project_type = "web"`，`preview_enable = "enabled"`，预览走 `[dev].run = bash dyrs-vod-web/run-preview.sh`；`[subprojects].path = ["dyrs-vod-web"]` 层入子项目，部署经 `build.sh` → `dist/run.sh -p 5000`，保留原 `sub_id = e6f311f5`）；正式生产部署仍走 Cloudflare Workers
 - `dyrs-vod-web/tools/import-neon-csv.mjs`：Neon 导出 CSV 全量备份导入本地 SQLite（按列名特征识别表，映射 auth_tokens→account_tokens、site_ads→ads、device_keys→card_devices、site_settings→settings；email_key/数值外键空串转 NULL；幂等可重跑）
 
 ## 关键入口
@@ -26,7 +27,9 @@
 - `/play.m3u8`、`/resolve`：同源播放链接（`?id=<id>&p=<sequence>`）与播放地址解析
 - `/api/vod/tvbox`：TVBox 配置，线上正确端点（不是 `/tvbox.json`）
 - `/api/site`、`/api/ads?slot=carousel|nav`：前台站点配置与广告位
-- `/api/auth/register|login|logout|renew`、`/api/auth/me`：账号注册/登录/登出/续期；注册需邮箱验证（Resend 发信），`POST /api/auth/verify-email`（6 位验证码）或 `GET /api/auth/verify-email?token=`（一键链接）完成验证，`POST /api/auth/resend-verification` 重发；网页用 HttpOnly Cookie `qy_auth`，TVBox 用 `?token=`、`X-Auth-Token` 或 `Authorization: Bearer`；鉴权顺序 `?token=` → `X-Auth-Token` → Bearer → `qy_auth` Cookie
+- `/watch.m3u8`：网页点播代理清单（播放器只接触本站域名）；`/api/history`：观看记录（登录态）
+- `/api/auth/qr/new`、`/api/auth/qr/poll`：扫码登录会话创建与状态轮询（读写绕过 Hyperdrive 查询缓存）
+- `/api/auth/register|login|logout|renew`、`/api/auth/me`：账号注册/登录/登出/续期；注册需邮箱验证（Resend 发信），`POST /api/auth/verify-email`（6 位验证码）或 `GET /api/auth/verify-email?token=`（一键链接）完成验证，`POST /api/auth/resend-verification` 重发；网页用 HttpOnly Cookie `qy_auth`，TVBox 用 `?token=`、`X-Auth-Token` 或 `Authorization: Bearer`；鉴权顺序 `?token=` → `X-Auth-Token` → Bearer → `qy_auth` Cookie。`/api/auth/me` 返回三态错误码：`login_required`（未登录）/ `account_unauthorized`（账号未授权）/ `authorized`
 - `/api/auth/oauth/providers`：返回 Google / GitHub 是否已配置；`/api/auth/oauth/<provider>/start|callback`：第三方一键登录授权与回调（state 校验，仅登录已有账号）
 - `/api/card/verify?code=`：激活码有效性查询（只查不核销）；卡密仅用于注册/续期激活
 - `/api/health`：健康检查
@@ -114,7 +117,8 @@
 
 ## 运行与部署
 - 本地启动：`cd dyrs-vod-web && npm install && npm start`（需 Node 24+）
-- 构建：`bash dyrs-vod-web/build.sh` 输出到 `dist/`，并在产物目录安装生产依赖
+- 平台预览：`bash dyrs-vod-web/run-preview.sh`（`env -i` 隔离环境变量强制 SQLite，端口 5000，`REQUIRE_CARD=0`）
+- 构建：`bash dyrs-vod-web/build.sh` 输出到 `dist/`（自动复制全部非测试 `.mjs`，新增模块无需改脚本），并在产物目录安装生产依赖
 - 线上：Cloudflare Worker `quying-vod`（Workers Builds 连接 GitHub 仓库 `ly194589/quying-vod`，推送 `main` 自动构建部署），生产域名 `https://quying.de5.net`，另有 `https://quying-vod.aiduanju-ly194589.workers.dev`
 - 部署命令 `npx wrangler deploy`；`wrangler.jsonc` 配置 Hyperdrive 连接 Neon + Static Assets + KV + Cron
 - 数据库：Neon Postgres（`quying-db`），Worker 通过 Hyperdrive 绑定 `HYPERDRIVE` 访问
@@ -161,3 +165,9 @@
 - 解决：修改 `run-preview.sh` 使用 `env -i` 完全清空环境变量，仅显式传入必要变量（`HOME`、`PATH`、`VOD_DB_PATH`、`PORT`、`REQUIRE_CARD`、`NODE_ENV`），强制回退到 SQLite
 - 验证：健康检查返回 `store:"sqlite"`，管理员登录、片库列表、TVBox 配置、前台页面、后台页面、同源校验、站点设置、广告接口均正常
 - 管理员密码：`GSA3829YnfxEJ.w`（已在数据库中设置）
+
+## 常见问题和预防
+- **拉取上游代码后必须重装依赖**：`node_modules/` 可能随环境重置消失，缺失时预览报 `Cannot find package 'pg'`、`store:"none"`。修复：`cd dyrs-vod-web && npm install --registry=https://registry.npmmirror.com`
+- **`build.sh` 曾硬编码模块清单**，上游新增模块（如 `card-renew.mjs`）会漏拷导致 `dist` 启动报 `Cannot find module`。已改为复制全部非 `*.test.mjs` 的 `.mjs`，新增运行时模块无需改脚本
+- **预览端口 5000 常被平台 `MainThread` 进程占用**：`ss -tlnp | grep :5000` 查看后 `kill -9 <pid>`，再启动 `run-preview.sh`
+- **预览必须走 `env -i`**：任何继承平台 `PG*`/`DATABASE_URL` 的启动方式都会尝试 PostgreSQL 并在 `pg` 不可用时降级为 `store:"none"`
