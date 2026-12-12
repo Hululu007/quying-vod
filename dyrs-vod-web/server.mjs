@@ -150,9 +150,10 @@ const OAUTH_STATE_COOKIE = 'qy_oauth';
 // 狐狸聚合登录（u.foxccs.com）：一套 appid/appkey 打通 QQ/微信/微博/百度/抖音等渠道。
 // 平台回调不携带 state，只能靠 start 阶段下发的 nonce Cookie 防登录 CSRF；
 // 平台也不返回邮箱，首次登录会自动建号并绑定该第三方身份，之后直接登录同一账号。
-const FOXCCS_BASE = String(ENV.FOXCCS_BASE || 'https://u.foxccs.com').replace(/\/+$/, '');
-const FOXCCS_APPID = String(ENV.FOXCCS_APPID || '').trim();
-const FOXCCS_APPKEY = String(ENV.FOXCCS_APPKEY || '').trim();
+// 兼容旧版 AGG_* 变量名：Worker 里已配置的聚合登录 secret 不一定随代码改名同步。
+const FOXCCS_BASE = String(ENV.FOXCCS_BASE || ENV.AGG_BASE || 'https://u.foxccs.com').replace(/\/+$/, '');
+const FOXCCS_APPID = String(ENV.FOXCCS_APPID || ENV.AGG_APPID || '').trim();
+const FOXCCS_APPKEY = String(ENV.FOXCCS_APPKEY || ENV.AGG_APPKEY || '').trim();
 const FOXCCS_COOKIE = 'qy_foxccs';
 const FOXCCS_TYPE_LABELS = {
   qq: 'QQ', wx: '微信', sina: '微博', baidu: '百度', douyin: '抖音',
@@ -162,7 +163,7 @@ const FOXCCS_TYPE_LABELS = {
 };
 const FOXCCS_ALL_TYPES = Object.keys(FOXCCS_TYPE_LABELS);
 function foxccsTypes() {
-  const raw = String(ENV.FOXCCS_TYPES || '').trim();
+  const raw = String(ENV.FOXCCS_TYPES || ENV.AGG_TYPES || '').trim();
   const list = raw
     ? raw.split(',').map((t) => t.trim().toLowerCase()).filter((t) => FOXCCS_TYPE_LABELS[t])
     : FOXCCS_ALL_TYPES;

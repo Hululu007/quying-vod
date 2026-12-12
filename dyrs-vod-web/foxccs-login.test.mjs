@@ -14,6 +14,9 @@ test('聚合登录配置项与渠道白名单齐全', () => {
   assert.match(server, /FOXCCS_APPKEY/);
   assert.match(server, /FOXCCS_BASE/);
   assert.match(server, /FOXCCS_TYPES/);
+  // 旧版聚合登录的 AGG_* 变量可能仍留在 Worker 上，必须继续读取，否则升级后入口消失。
+  assert.match(server, /ENV\.FOXCCS_APPID \|\| ENV\.AGG_APPID/);
+  assert.match(server, /ENV\.FOXCCS_APPKEY \|\| ENV\.AGG_APPKEY/);
   for (const type of ['qq', 'wx', 'sina', 'baidu', 'douyin', 'gitee', 'github']) {
     assert.match(server, new RegExp(`${type}: '[^']+'`), `缺少渠道 ${type}`);
   }
