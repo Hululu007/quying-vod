@@ -3149,7 +3149,17 @@ async function handleAccountAuth(req, res, p, url) {
     if (p === '/api/auth/me' && method === 'GET') {
       const token = extractAuthToken(req, url);
       const account = token ? await STORES.adminStore.accountFromToken(token) : null;
-      if (!account) { sendJson(res, 401, { ok: false, error: '未登录' }); return true; }
+      if (!account) {
+        // 三态：没带 token 或 token 已失效 → 未登录；token 仍在但账号被停用/到期 → 未授权
+        const known = token ? await STORES.adminStore.tokenStatus(token) : 'none';
+        sendJson(res, 401, {
+          ok: false,
+          error: known === 'known' ? '账号未授权' : '暂未登陆账号',
+          code: known === 'known' ? 'not_authorized' : 'login_required',
+          status: 401,
+        });
+        return true;
+      }
       const cards = await STORES.adminStore.accountCards(account.id);
       sendJson(res, 200, { ok: true, account, cards, token });
       return true;

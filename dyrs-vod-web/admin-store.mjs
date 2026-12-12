@@ -972,10 +972,19 @@ export class AdminStore {
       .run(Number(accountId), str(vodId, 64)).changes > 0;
   }
 
-  accountFromToken(token) {    if (!token) return null;
+  accountFromToken(token) {
+    if (!token) return null;
     const row = this.db.prepare(`SELECT a.* FROM account_tokens t JOIN accounts a ON a.id = t.account_id
       WHERE t.token = ? AND t.expires_at > ?`).get(tokenHash(token), now());
     return accountUsable(row) ? accountView(row) : null;
+  }
+
+  // token 是否仍然存在（有效期内）：用于区分「未登录」与「账号未授权」。
+  tokenStatus(token) {
+    if (!token) return 'none';
+    const row = this.db.prepare('SELECT 1 AS x FROM account_tokens WHERE token = ? AND expires_at > ?')
+      .get(tokenHash(token), now());
+    return row ? 'known' : 'none';
   }
 
   destroyAuthToken(token) {

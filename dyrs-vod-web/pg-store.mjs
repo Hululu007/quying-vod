@@ -1352,6 +1352,16 @@ export class PgAdminStore {
     return accountUsable(rows[0]) ? accountView(rows[0]) : null;
   }
 
+  // token 是否仍然存在（有效期内）：用于区分「未登录」与「账号未授权」。
+  async tokenStatus(token) {
+    if (!token) return 'none';
+    const rows = await this._q(
+      `UPDATE account_tokens SET token = token WHERE token = $1 AND expires_at > $2 RETURNING token`,
+      [tokenHash(token), now()],
+    );
+    return rows.length ? 'known' : 'none';
+  }
+
   async destroyAuthToken(token) {
     if (!token) return false;
     const result = await this.pool.query('DELETE FROM account_tokens WHERE token = $1', [tokenHash(token)]);
