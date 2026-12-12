@@ -388,10 +388,13 @@ function originFromBrowserHeaders(req) {
 }
 
 function publicBase(req) {
-  if (PUBLIC_URL) return PUBLIC_URL;
-  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() || 'http';
+  if (PUBLIC_URL) {
+    // PUBLIC_URL 若已含协议直接用，否则补 https
+    return PUBLIC_URL.startsWith('http') ? PUBLIC_URL : 'https://' + PUBLIC_URL;
+  }
+  // 对公网域名强制 https（Coze 平台始终走 HTTPS），避免混合内容
   for (const host of requestHosts(req)) {
-    if (isPublicHost(host)) return `${proto}://${host}`;
+    if (isPublicHost(host)) return 'https://' + host;
   }
   // 代理把回环/内网地址写进 Host 时，用浏览器带来的 Origin/Referer 还原对外地址；
   // 都拿不到就返回空串，让调用方拼成同源相对路径。
