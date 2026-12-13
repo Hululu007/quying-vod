@@ -10,7 +10,8 @@ test('导航与路由接入应用下载页，三端内容完整', () => {
   assert.match(index, /data-view="download" class="nav-link">APP<\/a>/);
   assert.match(app, /function renderDownload\(\)/);
   assert.match(app, /else if \(v === 'download'\) renderDownload\(\)/);
-  assert.match(app, /\['channels', 'live', 'tvbox', 'download', 'pay', 'docs'\]\.includes\(initialView\)/);
+  assert.match(app, /ROUTE_VIEWS\.includes\(initialView\)/);
+  assert.match(app, /const ROUTE_VIEWS = \['channels', 'live', 'tvbox', 'download', 'pay', 'docs'\]/);
   for (const name of ['安卓手机版', 'TV 端', 'iOS 版']) {
     assert.match(app, new RegExp(`name: '${name}'`));
   }
@@ -33,6 +34,6 @@ test('下载页具备独立视觉与响应式布局', () => {
 });
 
 test('静态资源版本串随下载页改动更新', () => {
-  assert.match(index, /app\.js\?v=20261213g/);
+  assert.match(index, /app\.js\?v=20261213h/);
   assert.match(index, /styles\.css\?v=20261213d/);
 });

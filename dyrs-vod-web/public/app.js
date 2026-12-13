@@ -64,6 +64,9 @@
   // APK 上传后填入公网下载地址，对应卡片会自动开放下载。
   const APP_DOWNLOADS = { android: '', tv: '' };
 
+  // 可通过 ?view= 直达并在刷新后恢复的页面；搜索页是临时视图，不写入地址栏。
+  const ROUTE_VIEWS = ['channels', 'live', 'tvbox', 'download', 'pay', 'docs'];
+
   const state = { view: 'home', t: '', year: '', pg: 1, pagesize: 40, q: '', total: 0, pageCount: 1, list: [], loading: false, searching: false, error: '' };
   const bootParams = new URLSearchParams(location.search);
   const playbackFailed = bootParams.get('error') === 'playback';
@@ -3118,8 +3121,8 @@ function accountCenterCards() {
     if (state.view === 'pay' && v !== 'pay') stopPayPolling(); // 离开购买页即停轮询，避免 90 秒空转与过期 flash
     state.view = v;
     const viewUrl = new URL(location.href);
-    if (v === 'home') viewUrl.searchParams.delete('view');
-    else viewUrl.searchParams.set('view', v);
+    if (ROUTE_VIEWS.includes(v)) viewUrl.searchParams.set('view', v);
+    else viewUrl.searchParams.delete('view');
     history.replaceState(null, '', `${viewUrl.pathname}${viewUrl.search}${viewUrl.hash}`);
     document.querySelectorAll('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.view === v));
     if (v === 'home') renderHome();
@@ -3195,7 +3198,7 @@ function accountCenterCards() {
     refreshHealth();
     loadNavAd();
     const initialView = bootParams.get('view');
-    setView(['channels', 'live', 'tvbox', 'download', 'pay', 'docs'].includes(initialView) ? initialView : 'home');
+    setView(ROUTE_VIEWS.includes(initialView) ? initialView : 'home');
     // 空闲预热播放器：用户浏览首页这几秒就把 hls.js 下载好，进直播点台时零等待。
     idleWarm(() => ensureHls().catch(() => {}));
   }
