@@ -119,13 +119,13 @@ const PUBLIC_URL = (ENV.PUBLIC_URL || '').replace(/\/+$/, '');
 const APP_RELEASES = (() => {
   const fallback = {
     phone: {
-      versionCode: 11726, versionName: '1.17.26', file: 'quyingphone-1.17.26.apk',
-      size: 1908447, force: false,
+      versionCode: 11727, versionName: '1.17.27', file: 'quyingphone-1.17.27.apk',
+      size: 1908669, force: false,
       notes: '· 新增版本检测：启动自动检查，发现新版本弹窗提示\n· 「我的」页新增「检查更新」，可一键下载安装\n· 下载完成自动调起系统安装器，无需手动找文件',
     },
     tv: {
-      versionCode: 11726, versionName: '1.17.26', file: 'quyingtv-1.17.26.apk',
-      size: 1920883, force: false,
+      versionCode: 11727, versionName: '1.17.27', file: 'quyingtv-1.17.27.apk',
+      size: 1921115, force: false,
       notes: '· 新增版本检测：开机自动检查，有新版摇控即可升级\n· 「我的」页新增「检查更新」入口\n· 弹窗针对遥控器焦点优化，下载完成自动调起安装',
     },
   };
