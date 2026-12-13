@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+const app = fs.readFileSync(new URL('./public/app.js', import.meta.url), 'utf8');
+const styles = fs.readFileSync(new URL('./public/styles.css', import.meta.url), 'utf8');
+const index = fs.readFileSync(new URL('./public/index.html', import.meta.url), 'utf8');
+
+test('导航与路由接入应用下载页，三端内容完整', () => {
+  assert.match(index, /data-view="download" class="nav-link">APP<\/a>/);
+  assert.match(app, /function renderDownload\(\)/);
+  assert.match(app, /else if \(v === 'download'\) renderDownload\(\)/);
+  assert.match(app, /\['channels', 'live', 'tvbox', 'download', 'pay', 'docs'\]\.includes\(initialView\)/);
+  for (const name of ['安卓手机版', 'TV 端', 'iOS 版']) {
+    assert.match(app, new RegExp(`name: '${name}'`));
+  }
+  assert.match(app, /pending: 'iOS 开发中'/);
+  assert.match(app, /class: 'download-guide'/);
+});
+
+test('APK 地址未配置时禁用按钮，不生成空下载链接', () => {
+  assert.match(app, /const APP_DOWNLOADS = \{ android: '', tv: '' \}/);
+  assert.match(app, /const available = Boolean\(url\)/);
+  assert.match(app, /href: url, download: '', rel: 'noopener'/);
+  assert.match(app, /disabled: true \}, pending \|\| '安装包待接入'/);
+});
+
+test('下载页具备独立视觉与响应式布局', () => {
+  for (const selector of ['.download-hero', '.download-grid', '.download-card', '.download-guide']) {
+    assert.match(styles, new RegExp(selector.replace('.', '\\.')));
+  }
+  assert.match(styles, /@media \(max-width: 620px\)[\s\S]*\.download-grid \{ grid-template-columns: 1fr; \}/);
+});
+
+test('静态资源版本串随下载页改动更新', () => {
+  assert.match(index, /app\.js\?v=20261213g/);
+  assert.match(index, /styles\.css\?v=20261213d/);
+});

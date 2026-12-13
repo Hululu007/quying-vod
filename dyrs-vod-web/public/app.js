@@ -61,6 +61,9 @@
     { y: 'older', name: '更早' },
   ];
 
+  // APK 上传后填入公网下载地址，对应卡片会自动开放下载。
+  const APP_DOWNLOADS = { android: '', tv: '' };
+
   const state = { view: 'home', t: '', year: '', pg: 1, pagesize: 40, q: '', total: 0, pageCount: 1, list: [], loading: false, searching: false, error: '' };
   const bootParams = new URLSearchParams(location.search);
   const playbackFailed = bootParams.get('error') === 'playback';
@@ -2723,6 +2726,95 @@ function accountCenterCards() {
     }
   }
 
+  // ---- 应用下载 ----
+  function appDownloadCard({ platform, name, desc, features, url, pending }) {
+    const available = Boolean(url);
+    const action = available
+      ? el('a', { class: 'btn download-btn', href: url, download: '', rel: 'noopener' }, '下载 APK')
+      : el('button', { class: 'btn ghost download-btn', type: 'button', disabled: true }, pending || '安装包待接入');
+    return el('article', { class: `download-card ${platform}${available ? ' ready' : ''}` }, [
+      el('div', { class: 'download-card-top' }, [
+        el('span', { class: `download-device-icon ${platform}`, 'aria-hidden': 'true' }, platform === 'ios' ? 'iOS' : ''),
+        el('span', { class: `download-state${available ? ' ready' : ''}` }, available ? '可下载' : (platform === 'ios' ? '开发中' : '准备中')),
+      ]),
+      el('h3', {}, name),
+      el('p', { class: 'download-card-desc' }, desc),
+      el('ul', { class: 'download-feature-list' }, features.map((feature) => el('li', {}, feature))),
+      el('div', { class: 'download-card-action' }, [
+        action,
+        el('span', { class: 'download-action-note' }, available ? '点击获取 APK 安装包' : (platform === 'ios' ? '正在适配 iPhone 与 iPad' : '安装包接入后开放下载')),
+      ]),
+    ]);
+  }
+
+  function renderDownload() {
+    clear(app);
+    app.appendChild(el('section', { class: 'download-hero' }, [
+      el('div', { class: 'download-hero-copy' }, [
+        el('span', { class: 'download-kicker' }, 'QUYING APP'),
+        el('h2', {}, '好内容，陪你到每一块屏幕'),
+        el('p', {}, '手机随手追剧，电视沉浸观影。安卓与 TV 端下载入口集中在这里，iOS 版本正在开发中。'),
+        el('div', { class: 'download-hero-tags' }, [
+          el('span', {}, 'Android 手机'),
+          el('span', {}, 'Android TV'),
+          el('span', { class: 'muted' }, 'iOS 开发中'),
+        ]),
+      ]),
+      el('div', { class: 'download-devices', 'aria-hidden': 'true' }, [
+        el('div', { class: 'download-tv-frame' }, [
+          el('div', { class: 'download-tv-screen' }, [
+            el('img', { src: '/logo.png', alt: '' }),
+            el('strong', {}, '趣影'),
+            el('span', {}, '电影 · 剧集 · 直播'),
+          ]),
+        ]),
+        el('div', { class: 'download-phone-frame' }, [
+          el('div', { class: 'download-phone-screen' }, [
+            el('img', { src: '/logo.png', alt: '' }),
+            el('strong', {}, '趣影'),
+            el('span', {}, '随时随地，即搜即看'),
+          ]),
+        ]),
+      ]),
+    ]));
+    app.appendChild(el('section', { class: 'download-grid', 'aria-label': '客户端下载' }, [
+      appDownloadCard({
+        platform: 'android',
+        name: '安卓手机版',
+        desc: '为安卓手机与平板打造，移动网络下也能便捷找片、看剧。',
+        features: ['影视点播与电视直播', '多线路切换', '账号观看记录同步'],
+        url: APP_DOWNLOADS.android,
+      }),
+      appDownloadCard({
+        platform: 'tv',
+        name: 'TV 端',
+        desc: '适配安卓电视与盒子，用遥控器在大屏上浏览和播放。',
+        features: ['大屏海报浏览', '直播频道列表', '遥控器操作优化'],
+        url: APP_DOWNLOADS.tv,
+      }),
+      appDownloadCard({
+        platform: 'ios',
+        name: 'iOS 版',
+        desc: 'iPhone 与 iPad 客户端正在开发中，上线后会第一时间更新。',
+        features: ['iPhone 与 iPad 适配', '统一账号体系', '移动端播放体验'],
+        url: '',
+        pending: 'iOS 开发中',
+      }),
+    ]));
+    app.appendChild(el('section', { class: 'download-guide' }, [
+      el('div', {}, [
+        el('span', { class: 'download-guide-kicker' }, '安装指南'),
+        el('h3', {}, '下载后，几步开始观看'),
+      ]),
+      el('ol', {}, [
+        el('li', {}, '安卓手机下载 APK 后，按系统提示允许本次安装。'),
+        el('li', {}, 'TV 端可通过电视浏览器下载，或用 U 盘将 APK 拷贝到电视、盒子安装。'),
+        el('li', {}, '打开客户端登录趣影账号，即可使用点播、直播与观看记录功能。'),
+      ]),
+      el('p', { class: 'download-security-note' }, '请仅通过本页获取安装包；不要安装来源不明的同名应用。'),
+    ]));
+  }
+
   // ---- docs ----
   // ---- 购买会员 / 卡密 ----
   const PAY_PLANS = [
@@ -3025,12 +3117,17 @@ function accountCenterCards() {
     if (state.view === 'live' && v !== 'live') stopLivePlayback();
     if (state.view === 'pay' && v !== 'pay') stopPayPolling(); // 离开购买页即停轮询，避免 90 秒空转与过期 flash
     state.view = v;
+    const viewUrl = new URL(location.href);
+    if (v === 'home') viewUrl.searchParams.delete('view');
+    else viewUrl.searchParams.set('view', v);
+    history.replaceState(null, '', `${viewUrl.pathname}${viewUrl.search}${viewUrl.hash}`);
     document.querySelectorAll('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.view === v));
     if (v === 'home') renderHome();
     else if (v === 'search') renderSearch();
     else if (v === 'channels') renderChannels();
     else if (v === 'live') { ensureHls().catch(() => {}); renderLive(); }
     else if (v === 'tvbox') renderTvbox();
+    else if (v === 'download') renderDownload();
     else if (v === 'pay') renderPay();
     else if (v === 'docs') renderDocs();
   }
@@ -3097,7 +3194,8 @@ function accountCenterCards() {
     if (footEl && site.footer) footEl.textContent = site.footer;
     refreshHealth();
     loadNavAd();
-    renderHome();
+    const initialView = bootParams.get('view');
+    setView(['channels', 'live', 'tvbox', 'download', 'pay', 'docs'].includes(initialView) ? initialView : 'home');
     // 空闲预热播放器：用户浏览首页这几秒就把 hls.js 下载好，进直播点台时零等待。
     idleWarm(() => ensureHls().catch(() => {}));
   }
