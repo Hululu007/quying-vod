@@ -7,18 +7,19 @@
   <title>趣影 · 站点后台</title>
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/admin.css?v=20261206a" />
+  <link rel="stylesheet" href="/admin.css?v=20261213b" />
 </head>
 <body>
   <div id="loginView" class="login-wrap hidden">
     <form class="login-card" id="loginForm" autocomplete="off">
+      <span class="login-kicker">QUYING CONSOLE</span>
       <div class="login-logo"><img src="/logo.png" alt="趣影" /></div>
       <h1>趣影 · 站点后台</h1>
       <p class="muted">输入管理员密码后进入控制台</p>
-      <input type="password" id="loginPassword" placeholder="管理员密码" autocomplete="current-password" />
+      <input type="password" id="loginPassword" placeholder="管理员密码" aria-label="管理员密码" autocomplete="current-password" />
       <div id="turnstileBox" class="turnstile-box"></div>
       <button class="btn" type="submit">登录</button>
-      <p class="form-error" id="loginErr"></p>
+      <p class="form-error" id="loginErr" role="alert"></p>
       <a class="muted login-back" href="/">← 返回前台</a>
     </form>
   </div>
@@ -26,19 +27,19 @@
   <div id="adminView" class="admin-shell hidden">
     <aside class="side">
       <div class="side-brand"><img src="/logo.png" alt="" /><span>趣影后台</span></div>
-      <nav class="side-nav">
-        <button class="side-link active" data-tab="overview">概览</button>
-        <button class="side-link" data-tab="ads">广告位</button>
-        <button class="side-link" data-tab="cards">卡密</button>
-        <button class="side-link" data-tab="accounts">账号</button>
-        <button class="side-link" data-tab="videos">手动影片</button>
-        <button class="side-link" data-tab="collect">采集</button>
-        <button class="side-link" data-tab="live">直播源管理</button>
-        <button class="side-link" data-tab="settings">站点与账号</button>
+      <nav class="side-nav" aria-label="后台功能导航">
+        <button class="side-link active" type="button" data-tab="overview">概览</button>
+        <button class="side-link" type="button" data-tab="ads">广告位</button>
+        <button class="side-link" type="button" data-tab="cards">卡密</button>
+        <button class="side-link" type="button" data-tab="accounts">账号</button>
+        <button class="side-link" type="button" data-tab="videos">手动影片</button>
+        <button class="side-link" type="button" data-tab="collect">采集</button>
+        <button class="side-link" type="button" data-tab="live">直播源管理</button>
+        <button class="side-link" type="button" data-tab="settings">站点与账号</button>
       </nav>
       <div class="side-foot">
         <a class="side-link" href="/" target="_blank" rel="noopener">打开前台 ↗</a>
-        <button class="side-link" id="logoutBtn">退出登录</button>
+        <button class="side-link" type="button" id="logoutBtn">退出登录</button>
       </div>
     </aside>
     <main class="content">

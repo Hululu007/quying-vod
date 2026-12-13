@@ -7,64 +7,87 @@
   <link rel="icon" href="/favicon-32.png">
   <style>
     :root {
-      --bg: #0e0c11; --card: #1a1720; --border: #2c2532;
-      --text: #efe6d6; --dim: #a79a87;
-      --accent: #c9a35c; --teal: #33e3cc; --err: #ff4d5e;
+      --bg: #0d0b0e; --card: #1a161b; --border: rgba(232, 211, 177, 0.14);
+      --text: #f2eadc; --dim: #b0a494;
+      --accent: #d6b572; --accent-light: #f0d79a; --teal: #58c6b5; --err: #ff7b84;
+      --font-display: "Palatino Linotype", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", serif;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0; min-height: 100vh; color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       background:
-        radial-gradient(120% 70% at 50% -10%, rgba(241, 207, 134, 0.14), transparent 60%),
+        radial-gradient(110% 62% at 50% -12%, rgba(240, 215, 154, 0.13), transparent 62%),
+        radial-gradient(70% 52% at 104% 108%, rgba(122, 40, 52, 0.16), transparent 68%),
         var(--bg);
       display: flex; align-items: center; justify-content: center; padding: 32px 16px;
     }
     .card {
-      width: 100%; max-width: 460px;
-      background: var(--card); border: 1px solid var(--border);
-      border-radius: 18px; padding: 36px 34px; text-align: center;
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+      position: relative;
+      width: 100%; max-width: 470px;
+      background:
+        radial-gradient(120% 80% at 50% -10%, rgba(214, 181, 114, 0.14), transparent 60%),
+        linear-gradient(165deg, rgba(32, 27, 31, 0.98), rgba(19, 16, 20, 0.99));
+      border: 1px solid var(--border);
+      border-radius: 20px; padding: 38px 34px 32px; text-align: center;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+      overflow: hidden;
     }
-    .logo img { width: 56px; height: 56px; object-fit: contain; }
-    h1 { margin: 18px 0 8px; font-size: 22px; letter-spacing: 1px; }
-    .sub { margin: 0 0 22px; color: var(--dim); font-size: 13px; line-height: 1.8; }
+    .card::before {
+      content: '';
+      position: absolute; left: 0; right: 0; top: 0; height: 2px;
+      background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    }
+    .kicker {
+      display: block; margin-bottom: 16px;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 9.5px; letter-spacing: 0.3em;
+      color: rgba(214, 181, 114, 0.75);
+    }
+    .logo img { width: 58px; height: 58px; object-fit: contain; filter: drop-shadow(0 6px 18px rgba(214, 181, 114, 0.3)); }
+    h1 { margin: 18px 0 8px; font-family: var(--font-display); font-size: 24px; letter-spacing: 0.1em; }
+    .sub { margin: 0 0 22px; color: var(--dim); font-size: 13px; line-height: 1.9; }
     .spinner {
       width: 34px; height: 34px; margin: 0 auto 14px;
-      border: 3px solid var(--border); border-top-color: var(--accent);
+      border: 3px solid rgba(232, 211, 177, 0.16); border-top-color: var(--accent);
       border-radius: 50%; animation: spin 0.9s linear infinite;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
     .check {
       width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 50%;
-      background: rgba(51, 227, 204, 0.14); color: var(--teal);
+      background: rgba(88, 198, 181, 0.14); color: var(--teal);
       display: flex; align-items: center; justify-content: center;
       font-size: 34px; font-weight: 700;
     }
     .card-box {
-      margin: 18px 0; padding: 14px 16px; border: 1px dashed var(--border);
-      border-radius: 12px; background: var(--bg);
+      margin: 18px 0; padding: 14px 16px; border: 1px dashed rgba(240, 215, 154, 0.3);
+      border-radius: 12px; background: rgba(0, 0, 0, 0.3);
       font-size: 17px; letter-spacing: 2px; font-family: Consolas, Menlo, monospace;
-      word-break: break-all;
+      word-break: break-all; color: var(--accent-light);
     }
     .meta { color: var(--dim); font-size: 13px; margin: 4px 0 18px; }
     .btns { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
     .btn {
-      padding: 12px 26px; border-radius: 12px; border: none; cursor: pointer;
-      font-size: 14px; font-weight: 600; font-family: inherit;
-      background: linear-gradient(135deg, var(--accent), var(--teal)); color: #17130d;
-      transition: transform 0.15s, opacity 0.2s;
+      padding: 12px 26px; border-radius: 11px; border: none; cursor: pointer;
+      font-size: 14px; font-weight: 700; font-family: inherit; letter-spacing: 0.04em;
+      background: linear-gradient(135deg, #f0d79a 0%, #caa056 55%, #a77c3e 100%); color: #1b1409;
+      transition: transform 0.15s, box-shadow 0.2s;
     }
-    .btn:hover { transform: translateY(-1px); opacity: 0.92; }
-    .btn.ghost { background: var(--card); border: 1px solid var(--border); color: var(--text); }
+    .btn:hover { transform: translateY(-2px); box-shadow: 0 12px 26px rgba(214, 181, 114, 0.28); }
+    .btn.ghost { background: rgba(255, 255, 255, 0.035); border: 1px solid var(--border); color: var(--text); }
+    .btn.ghost:hover { border-color: rgba(214, 181, 114, 0.55); background: rgba(214, 181, 114, 0.08); box-shadow: none; }
     .err { color: var(--err); }
+    @media (prefers-reduced-motion: reduce) {
+      .spinner { animation-duration: 0.01ms !important; }
+    }
   </style>
 </head>
 <body>
   <div class="card">
+    <span class="kicker">QUYING · SECURE CHECKOUT</span>
     <div class="logo"><img src="/logo.png" alt="趣影"></div>
     <h1>支付结果</h1>
-    <p class="sub" id="statusText">正在确认支付结果，请稍候…</p>
+    <p class="sub" id="statusText" role="status">正在确认支付结果，请稍候…</p>
     <div id="body"></div>
     <div class="btns">
       <button class="btn" id="goHome">返回首页</button>

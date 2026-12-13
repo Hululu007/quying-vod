@@ -136,8 +136,8 @@ test('授权三态提示：未登录=暂未登陆账号，登录但失效=账号
   assert.match(app, /const wasAuthed = Boolean\(auth\);/);
   assert.match(app, /wasAuthed \? '账号未授权' : '暂未登陆账号'/);
   assert.match(app, /openAuthModal\(mode = 'login', notice = ''\)/);
-  // 点播剧集点击也有授权闸门：未登录弹授权，已登录直接播放
-  assert.match(app, /if \(!auth\) \{ openAuthModal\('login', '暂未登陆账号'\); return; \}[\s\S]{0,80}window\.open\(watchUrl/);
+  // 点播剧集点击也有授权闸门：未登录弹授权，已登录直接进站内播放器
+  assert.match(app, /if \(!auth\) \{ openAuthModal\('login', '暂未登陆账号'\); return; \}[\s\S]{0,80}openVodPlayer\(d, si, ei\)/);
   // 浏览器导航被跳回 /?error=auth 时按三态弹窗
   assert.match(app, /bootParams\.get\('error'\) === 'auth'/);
   assert.match(app, /account \? '账号未授权' : '暂未登陆账号'/);

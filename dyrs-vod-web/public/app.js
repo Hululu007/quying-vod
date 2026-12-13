@@ -324,7 +324,12 @@
 
   function card(item, index = 0) {
     const pic = item.vod_pic || '';
-    const cardEl = el('div', { class: 'card', onclick: () => openDetail(item.vod_id) });
+    const cardEl = el('button', {
+      class: 'card',
+      type: 'button',
+      'aria-label': `查看 ${item.vod_name || '影片'} 详情`,
+      onclick: () => openDetail(item.vod_id),
+    });
     const poster = el('div', { class: 'poster loading' });
     if (pic) {
       let fellBack = false;
@@ -500,26 +505,43 @@
     clear(host);
     if (!items.length) { host.classList.add('hidden'); return; }
     host.classList.remove('hidden');
-    const wrap = el('section', { class: 'carousel', 'aria-roledescription': 'carousel' });
+    const wrap = el('section', { class: 'carousel', 'aria-roledescription': 'carousel', 'aria-label': '首页推荐轮播' });
     const slides = [];
     const dots = el('div', { class: 'carousel-dots' });
+    const counter = el('span', { class: 'carousel-count', 'aria-hidden': 'true' });
     let current = 0;
     let timer = null;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
     function show(i) {
       current = (i + items.length) % items.length;
-      slides.forEach((s, idx) => s.classList.toggle('active', idx === current));
-      [...dots.children].forEach((d, idx) => d.classList.toggle('active', idx === current));
+      slides.forEach((s, idx) => {
+        const active = idx === current;
+        s.classList.toggle('active', active);
+        s.setAttribute('aria-hidden', active ? 'false' : 'true');
+        s.setAttribute('tabindex', active ? '0' : '-1');
+      });
+      [...dots.children].forEach((d, idx) => {
+        d.classList.toggle('active', idx === current);
+        d.setAttribute('aria-current', idx === current ? 'true' : 'false');
+      });
+      counter.textContent = `${String(current + 1).padStart(2, '0')} — ${String(items.length).padStart(2, '0')}`;
     }
     function stop() { if (timer) { clearInterval(timer); timer = null; } }
     function start() {
-      if (items.length < 2) return;
+      if (items.length < 2 || reduceMotion.matches || document.hidden) return;
       stop();
       timer = setInterval(() => show(current + 1), Math.max(2000, Number(site.carouselInterval) || 5000));
     }
 
     items.forEach((item, i) => {
-      const slide = el('div', { class: 'carousel-slide' + (i === 0 ? ' active' : '') });
+      const slide = el('div', {
+        class: 'carousel-slide' + (i === 0 ? ' active' : ''),
+        role: 'button',
+        tabindex: i === 0 ? '0' : '-1',
+        'aria-hidden': i === 0 ? 'false' : 'true',
+        'aria-label': item.title ? `查看 ${item.title}` : '推荐内容',
+      });
       if (item.image) slide.style.backgroundImage = cssUrl(item.image);
       slide.appendChild(el('div', { class: 'carousel-shade' }));
       slide.appendChild(el('div', { class: 'carousel-body' }, [
@@ -528,18 +550,25 @@
         item.desc ? el('p', {}, item.desc) : null,
         (item.link || item.vodId) ? el('span', { class: 'carousel-more' }, item.link ? '查看详情 →' : '立即观看 →') : null,
       ].filter(Boolean)));
-      slide.addEventListener('click', () => {
+      const activate = () => {
         if (item.vodId) openDetail(item.vodId);
         else if (item.link) {
           if (item.link.startsWith('/')) location.href = item.link;
           else window.open(item.link, '_blank', 'noopener');
         }
+      };
+      slide.addEventListener('click', activate);
+      slide.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        activate();
       });
       slides.push(slide);
       wrap.appendChild(slide);
       dots.appendChild(el('button', {
         class: 'carousel-dot' + (i === 0 ? ' active' : ''),
         'aria-label': `第 ${i + 1} 张`,
+        'aria-current': i === 0 ? 'true' : 'false',
         onclick: (e) => { e.stopPropagation(); show(i); start(); },
       }));
     });
@@ -547,10 +576,14 @@
     wrap.appendChild(el('button', { class: 'carousel-arrow prev', 'aria-label': '上一张', onclick: (e) => { e.stopPropagation(); show(current - 1); start(); } }, '‹'));
     wrap.appendChild(el('button', { class: 'carousel-arrow next', 'aria-label': '下一张', onclick: (e) => { e.stopPropagation(); show(current + 1); start(); } }, '›'));
     dots.addEventListener('click', (e) => e.stopPropagation());
+    wrap.appendChild(counter);
     wrap.appendChild(dots);
     wrap.addEventListener('mouseenter', stop);
     wrap.addEventListener('mouseleave', start);
+    wrap.addEventListener('focusin', stop);
+    wrap.addEventListener('focusout', (e) => { if (!wrap.contains(e.relatedTarget)) start(); });
     host.appendChild(wrap);
+    show(0);
     start();
   }
 
@@ -713,7 +746,7 @@
 
     app.appendChild(el('div', { class: 'search-strip' }, [
       el('div', { class: 'search-box' }, [
-        el('input', { type: 'text', placeholder: '搜索影片名称，回车搜索…', id: 'heroSearch', onkeydown: (e) => { if (e.key === 'Enter') { state.q = e.target.value.trim(); setView('search'); } } }),
+        el('input', { type: 'text', placeholder: '搜索影片名称，回车搜索…', id: 'heroSearch', 'aria-label': '搜索影片名称', onkeydown: (e) => { if (e.key === 'Enter') { state.q = e.target.value.trim(); setView('search'); } } }),
         el('button', { class: 'btn', onclick: () => { state.q = document.getElementById('heroSearch').value.trim(); setView('search'); } }, '搜索'),
       ]),
     ]));
@@ -853,7 +886,7 @@
     app.appendChild(el('section', { class: 'hero' }, [
       el('h2', {}, '搜索'),
       el('div', { class: 'search-box' }, [
-        el('input', { type: 'text', id: 'searchInput', placeholder: '输入影片关键词…', value: state.q, onkeydown: (e) => { if (e.key === 'Enter') doSearch(); } }),
+        el('input', { type: 'text', id: 'searchInput', placeholder: '输入影片关键词…', value: state.q, 'aria-label': '输入影片关键词', onkeydown: (e) => { if (e.key === 'Enter') doSearch(); } }),
         el('button', { class: 'btn', onclick: doSearch }, '搜索'),
       ]),
     ]));
@@ -917,7 +950,11 @@
 
   // ---- 创意频道 ----
   function channelCardEl(c, mini) {
-    return el('div', { class: 'channel-card' + (mini ? ' channel-mini' : ''), onclick: () => openChannel(c) }, [
+    return el('button', {
+      class: 'channel-card' + (mini ? ' channel-mini' : ''),
+      type: 'button',
+      onclick: () => openChannel(c),
+    }, [
       el('div', { class: 'channel-icon' }, c.icon || '🎬'),
       el('div', { class: 'channel-name' }, c.name),
       el('div', { class: 'channel-desc' }, c.desc || ''),
@@ -1093,21 +1130,19 @@
       playWrap.appendChild(banner('warn', '暂无可解析的播放源'));
     } else {
       playWrap.appendChild(el('h4', {}, '播放源'));
-      sources.forEach((s) => {
+      sources.forEach((s, si) => {
         const grp = el('div', { class: 'source-group' }, [el('div', { class: 'src-name' }, s.name)]);
         const eps = el('div', { class: 'episodes' });
-        s.episodes.forEach((ep) => {
-          // 网页播放走 /watch.m3u8（服务端改写清单+分片签名），不再 302 暴露上游地址；
+        s.episodes.forEach((ep, ei) => {
+          // 网页播放走 /watch.m3u8（服务端改写清单+分片签名），播放器只接触本站域名；
           // TVBox / 客户端仍使用 detail 里的 /play.m3u8 直链。
           const rawUrl = String(ep.url || '');
-          // 只放行 http/https 与同源相对路径：javascript:、data: 经 window.open 会被当脚本执行。
+          // 只放行 http/https 与同源相对路径：javascript:、data: 会被浏览器当脚本执行。
           if (!/^(https?:)?\//i.test(rawUrl)) return;
-          const watchUrl = rawUrl.startsWith('/play.m3u8') ? rawUrl.replace('/play.m3u8', '/watch.m3u8') : rawUrl;
-          eps.appendChild(el('span', { class: 'ep', title: watchUrl, onclick: () => {
-            // 点播与直播同一套授权：未登录先弹授权；已登录授权有效直接播放，
-            // 会话过期/账号未授权由 401 三态提示接管（服务端浏览器导航会跳回 /?error=auth）。
+          eps.appendChild(el('button', { class: 'ep', type: 'button', title: rawUrl, onclick: () => {
+            // 点播与直播同一套授权：未登录先弹授权；已登录授权有效直接在站内播放器播放。
             if (!auth) { openAuthModal('login', '暂未登陆账号'); return; }
-            window.open(watchUrl, '_blank', 'noopener');
+            openVodPlayer(d, si, ei);
           } }, ep.name));
         });
         grp.appendChild(eps);
@@ -1138,7 +1173,174 @@
     }
   }
 
-  function closeModal() { modal.classList.add('hidden'); }
+  // ---- 网页点播播放器 ----
+  // 站内播放：清单与分片都走本站 /watch.m3u8 代理，浏览器不接触上游域名。
+  let vodPlayer = null;
+
+  function destroyVodPlayer() {
+    if (!vodPlayer) return;
+    const { hls, video } = vodPlayer;
+    vodPlayer = null;
+    try { if (hls) hls.destroy(); } catch { /* 忽略 */ }
+    try { if (video) { video.pause(); video.removeAttribute('src'); video.load(); } } catch { /* 忽略 */ }
+  }
+
+  function vodWatchUrl(rawUrl) {
+    const url = String(rawUrl || '');
+    if (!url) return '';
+    if (url.startsWith('/play.m3u8')) return url.replace('/play.m3u8', '/watch.m3u8');
+    // 详情里可能给的是带域名的绝对地址（PUBLIC_URL）：只保留路径与查询，
+    // 改走本站 /watch.m3u8 代理，避免 302 暴露上游域名与混合内容拦截。
+    try {
+      const parsed = new URL(url, location.origin);
+      if (/\/play\.m3u8$/.test(parsed.pathname)) {
+        parsed.pathname = parsed.pathname.replace(/\/play\.m3u8$/, '/watch.m3u8');
+        return `${parsed.pathname}${parsed.search}`;
+      }
+    } catch { /* 非标准地址原样返回 */ }
+    return url;
+  }
+
+  async function openVodPlayer(detail, sourceIndex, episodeIndex) {
+    const sources = parsePlaySources(detail);
+    if (!sources.length) { flash('暂无可解析的播放源', 'warn'); return; }
+    const si = Math.min(Math.max(Number(sourceIndex) || 0, 0), sources.length - 1);
+    const source = sources[si];
+    const ei = Math.min(Math.max(Number(episodeIndex) || 0, 0), source.episodes.length - 1);
+    const episode = source.episodes[ei];
+    const watchUrl = vodWatchUrl(episode.url);
+    if (!/^(https?:)?\//i.test(watchUrl)) { flash('该播放源地址无效', 'warn'); return; }
+
+    destroyVodPlayer();
+    modal.classList.remove('hidden');
+    clear(modalCard);
+
+    const player = el('div', { class: 'vod-player' });
+    const status = el('p', { class: 'vod-player-status', role: 'status' }, '正在加载片源…');
+    const video = el('video', { class: 'vod-player-video', controls: true, playsinline: true, autoplay: true, preload: 'auto' });
+    const stage = el('div', { class: 'vod-player-stage' }, [video, status]);
+    const title = el('h3', { class: 'vod-player-title' }, `${detail.vod_name || '未命名'} · ${episode.name}`);
+    const head = el('div', { class: 'vod-player-head' }, [
+      el('button', { class: 'btn ghost small', type: 'button', onclick: () => { destroyVodPlayer(); renderModal(detail); } }, '← 返回详情'),
+      title,
+      el('button', { class: 'modal-close vod-player-close', type: 'button', 'aria-label': '关闭播放器', onclick: closeModal }, '×'),
+    ]);
+
+    const sourceTabs = el('div', { class: 'vod-source-tabs', role: 'tablist' });
+    const episodeWrap = el('div', { class: 'vod-episode-list' });
+    const body = el('div', { class: 'vod-player-body' });
+
+    player.appendChild(head);
+    player.appendChild(stage);
+    player.appendChild(body);
+    modalCard.appendChild(player);
+
+    function renderEpisodes(activeSource, activeEpisode) {
+      clear(sourceTabs);
+      clear(episodeWrap);
+      if (sources.length > 1) {
+        sources.forEach((s, i) => {
+          sourceTabs.appendChild(el('button', {
+            class: 'vod-source-tab' + (i === activeSource ? ' active' : ''),
+            type: 'button',
+            role: 'tab',
+            'aria-selected': i === activeSource ? 'true' : 'false',
+            onclick: () => switchTo(i, 0),
+          }, s.name));
+        });
+      }
+      const list = sources[activeSource].episodes;
+      list.forEach((ep, i) => {
+        episodeWrap.appendChild(el('button', {
+          class: 'vod-episode' + (i === activeEpisode ? ' active' : ''),
+          type: 'button',
+          'aria-current': i === activeEpisode ? 'true' : 'false',
+          onclick: () => switchTo(activeSource, i),
+        }, ep.name));
+      });
+    }
+
+    async function switchTo(nextSource, nextEpisode) {
+      const s = sources[nextSource];
+      if (!s || !s.episodes[nextEpisode]) return;
+      const url = vodWatchUrl(s.episodes[nextEpisode].url);
+      if (!/^(https?:)?\//i.test(url)) { flash('该播放源地址无效', 'warn'); return; }
+      title.textContent = `${detail.vod_name || '未命名'} · ${s.episodes[nextEpisode].name}`;
+      renderEpisodes(nextSource, nextEpisode);
+      status.textContent = '正在加载片源…';
+      await loadSource(url);
+    }
+
+    async function loadSource(url) {
+      destroyVodPlayer();
+      vodPlayer = { hls: null, video, token: Date.now() };
+      const token = vodPlayer.token;
+      try {
+        // Safari / iOS 原生支持 HLS，直接交给浏览器播，兼容性最好。
+        if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = url;
+          video.addEventListener('loadedmetadata', () => {
+            if (!vodPlayer || vodPlayer.token !== token) return;
+            status.textContent = '';
+            video.play().catch(() => { status.textContent = '点击画面开始播放'; });
+          }, { once: true });
+          video.addEventListener('error', () => {
+            if (!vodPlayer || vodPlayer.token !== token) return;
+            status.textContent = '片源暂时不可用，请稍后重试';
+          }, { once: true });
+          return;
+        }
+        const Hls = await ensureHls();
+        if (!vodPlayer || vodPlayer.token !== token) return;
+        if (!Hls.isSupported()) { status.textContent = '当前浏览器不支持 HLS 播放'; return; }
+        const hls = new window.Hls({
+          manifestLoadingTimeOut: 15000,
+          levelLoadingTimeOut: 15000,
+          fragLoadingTimeOut: 20000,
+          manifestLoadingMaxRetry: 2,
+          levelLoadingMaxRetry: 3,
+          fragLoadingMaxRetry: 4,
+          maxBufferLength: 30,
+        });
+        vodPlayer.hls = hls;
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (!vodPlayer || vodPlayer.token !== token) return;
+          status.textContent = '';
+          video.play().catch(() => { status.textContent = '点击画面开始播放'; });
+        });
+        hls.on(Hls.Events.ERROR, (event, data) => {
+          if (!data || !data.fatal || !vodPlayer || vodPlayer.token !== token) return;
+          // 本站代理返回 401 = 会话过期/未授权：交回三态授权提示，不空转重试。
+          if (data.response && data.response.code === 401) {
+            destroyVodPlayer();
+            const wasAuthed = Boolean(auth);
+            auth = null;
+            updateAuthButton();
+            flash(wasAuthed ? '账号未授权，请重新登录或续期' : '暂未登陆账号，请登录后观看', 'warn');
+            openAuthModal('login', wasAuthed ? '账号未授权' : '暂未登陆账号');
+            return;
+          }
+          status.textContent = '片源暂时不可用，请稍后重试';
+        });
+        hls.loadSource(url);
+        hls.attachMedia(video);
+      } catch (e) {
+        if (!vodPlayer || vodPlayer.token !== token) return;
+        status.textContent = friendlyDetailError(e);
+      }
+    }
+
+    body.appendChild(sourceTabs);
+    body.appendChild(el('p', { class: 'vod-player-hint' }, '选集'));
+    body.appendChild(episodeWrap);
+    renderEpisodes(si, ei);
+    await loadSource(watchUrl);
+  }
+
+  function closeModal() {
+    destroyVodPlayer();
+    modal.classList.add('hidden');
+  }
 
   // ---- 登录 / 注册 / 账号面板 ----
   function authField(label, input) {
@@ -2613,7 +2815,7 @@ function accountCenterCards() {
       el('div', { class: 'live-meta', id: 'liveMeta' }, '正在采集直播清单…'),
     ]));
     const search = el('input', {
-      type: 'search', id: 'liveSearchInput', placeholder: '搜索频道名…', value: liveState.wd,
+      type: 'search', id: 'liveSearchInput', placeholder: '搜索频道名…', value: liveState.wd, 'aria-label': '搜索直播频道',
     });
     // 输入防抖 300ms：清单有 4000+ 频道，每敲一个字都请求一次会白白打满服务端过滤。
     let searchTimer = null;
@@ -2883,7 +3085,11 @@ function accountCenterCards() {
     ]);
 
     function planRow(plan, extraClass = '') {
-      const row = el('div', { class: `pay-plan-row${extraClass ? ` ${extraClass}` : ''}` }, [
+      const row = el('button', {
+        class: `pay-plan-row${extraClass ? ` ${extraClass}` : ''}`,
+        type: 'button',
+        'aria-pressed': extraClass.includes('selected') ? 'true' : 'false',
+      }, [
         el('span', { class: 'pay-plan-radio' }, ''),
         el('div', { class: 'pay-plan-meta' }, [
           el('div', { class: 'pay-plan-name' }, [
@@ -2896,8 +3102,12 @@ function accountCenterCards() {
       ]);
       row.addEventListener('click', () => {
         selected = plan;
-        panel.querySelectorAll('.pay-plan-row').forEach((n) => n.classList.remove('selected'));
+        panel.querySelectorAll('.pay-plan-row').forEach((n) => {
+          n.classList.remove('selected');
+          n.setAttribute('aria-pressed', 'false');
+        });
         row.classList.add('selected');
+        row.setAttribute('aria-pressed', 'true');
         renderSummary();
       });
       return row;
@@ -3124,7 +3334,12 @@ function accountCenterCards() {
     if (ROUTE_VIEWS.includes(v)) viewUrl.searchParams.set('view', v);
     else viewUrl.searchParams.delete('view');
     history.replaceState(null, '', `${viewUrl.pathname}${viewUrl.search}${viewUrl.hash}`);
-    document.querySelectorAll('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.view === v));
+    document.querySelectorAll('.nav-link').forEach((a) => {
+      const active = a.dataset.view === v;
+      a.classList.toggle('active', active);
+      if (active) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
+    });
     if (v === 'home') renderHome();
     else if (v === 'search') renderSearch();
     else if (v === 'channels') renderChannels();

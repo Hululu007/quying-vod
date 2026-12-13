@@ -11,7 +11,7 @@
   <meta property="og:image" content="/icon-512.png" />
   <!-- hls.js 自托管于同源 /hls.min.js（页面空闲时预热），CDN 仅在兜底时按需建连 -->
   <link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
-  <link rel="stylesheet" href="/styles.css?v=20261213d" />
+  <link rel="stylesheet" href="/styles.css?v=20261213f" />
 </head>
 <body>
   <header class="topbar">
@@ -22,8 +22,8 @@
         <span class="subtitle">高清影视 · 即搜即看</span>
       </div>
     </div>
-    <nav class="nav">
-      <a href="#" data-view="home" class="nav-link active">首页</a>
+    <nav class="nav" aria-label="主导航">
+      <a href="#" data-view="home" class="nav-link active" aria-current="page">首页</a>
       <div class="nav-ad-bar hidden" id="navAdBar"></div>
       <a href="#" data-view="channels" class="nav-link">频道</a>
       <a href="#" data-view="live" class="nav-link">直播</a>
@@ -33,7 +33,7 @@
       <a href="#" data-view="docs" class="nav-link">API</a>
       <button type="button" id="authBtn" class="nav-link auth-btn">登录</button>
     </nav>
-    <span class="status-pill" id="statusPill">检测中…</span>
+    <span class="status-pill" id="statusPill" role="status">检测中…</span>
   </header>
 
   <main id="app">
@@ -50,6 +50,6 @@
     <p class="footer-links"><a href="/admin">站点管理</a></p>
   </footer>
 
-  <script src="/app.js?v=20261213h" defer></script>
+  <script src="/app.js?v=20261213k" defer></script>
 </body>
 </html>
