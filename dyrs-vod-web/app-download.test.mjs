@@ -19,11 +19,23 @@ test('导航与路由接入应用下载页，三端内容完整', () => {
   assert.match(app, /class: 'download-guide'/);
 });
 
-test('APK 地址未配置时禁用按钮，不生成空下载链接', () => {
-  assert.match(app, /const APP_DOWNLOADS = \{ android: '', tv: '' \}/);
+test('APK 地址已配置，下载页开放安卓与 TV 安装包', () => {
+  assert.match(app, /android: '\/downloads\/quyingphone-\d+\.\d+\.\d+\.apk'/);
+  assert.match(app, /tv: '\/downloads\/quyingtv-\d+\.\d+\.\d+\.apk'/);
   assert.match(app, /const available = Boolean\(url\)/);
   assert.match(app, /href: url, download: '', rel: 'noopener'/);
   assert.match(app, /disabled: true \}, pending \|\| '安装包待接入'/);
+});
+
+test('安装包文件随代码提交，下载地址不会 404', () => {
+  const list = fs.readdirSync(new URL('./public/downloads', import.meta.url)).filter((f) => f.endsWith('.apk'));
+  for (const name of list) {
+    assert.ok(fs.statSync(new URL(`./public/downloads/${name}`, import.meta.url)).size > 500 * 1024);
+  }
+  for (const key of ['android', 'tv']) {
+    const m = app.match(new RegExp(`${key}: '(/downloads/[^']+\\.apk)'`));
+    if (m) assert.ok(list.includes(m[1].split('/').pop()), `${m[1]} 缺失`);
+  }
 });
 
 test('下载页具备独立视觉与响应式布局', () => {
@@ -34,6 +46,6 @@ test('下载页具备独立视觉与响应式布局', () => {
 });
 
 test('静态资源版本串随下载页改动更新', () => {
-  assert.match(index, /app\.js\?v=20261213h/);
+  assert.match(index, /app\.js\?v=20261213i/);
   assert.match(index, /styles\.css\?v=20261213d/);
 });
