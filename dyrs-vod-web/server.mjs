@@ -119,14 +119,14 @@ const PUBLIC_URL = (ENV.PUBLIC_URL || '').replace(/\/+$/, '');
 const APP_RELEASES = (() => {
   const fallback = {
     phone: {
-      versionCode: 11725, versionName: '1.17.25', file: 'quyingphone-1.17.25.apk',
-      size: 1898462, force: false,
-      notes: '· 全新影院风界面：Hero 大卡、玻璃搜索条、金色焦点\n· 直播页分组与频道列表重排，状态栏不再遮挡\n· 图片加载失败自动重试，海报秒开',
+      versionCode: 11726, versionName: '1.17.26', file: 'quyingphone-1.17.26.apk',
+      size: 1908447, force: false,
+      notes: '· 新增版本检测：启动自动检查，发现新版本弹窗提示\n· 「我的」页新增「检查更新」，可一键下载安装\n· 下载完成自动调起系统安装器，无需手动找文件',
     },
     tv: {
-      versionCode: 11725, versionName: '1.17.25', file: 'quyingtv-1.17.25.apk',
-      size: 1913800, force: false,
-      notes: '· 大屏视觉升级：顶部胶囊导航、海报卡与分区标题重做\n· 直播浮层频道导航对齐机顶盒操作习惯\n· 频道无台标时显示首字占位',
+      versionCode: 11726, versionName: '1.17.26', file: 'quyingtv-1.17.26.apk',
+      size: 1920883, force: false,
+      notes: '· 新增版本检测：开机自动检查，有新版摇控即可升级\n· 「我的」页新增「检查更新」入口\n· 弹窗针对遥控器焦点优化，下载完成自动调起安装',
     },
   };
   const raw = String(ENV.APP_RELEASES || '').trim();
