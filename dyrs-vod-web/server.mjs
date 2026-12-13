@@ -113,6 +113,37 @@ const TYPE_NAMES = {
   52: '预告片', 53: '体育赛事', 54: '足球', 55: '篮球', 56: '网球', 57: '斯诺克',
 };
 const PUBLIC_URL = (ENV.PUBLIC_URL || '').replace(/\/+$/, '');
+// ---- APP 版本发布信息（/api/app/version）----
+// 默认值随发版同步；线上可用 APP_RELEASES 环境变量整段覆盖，免重新构建。
+// file 指向 public/downloads 下的安装包，部署后由静态资源直接提供下载。
+const APP_RELEASES = (() => {
+  const fallback = {
+    phone: {
+      versionCode: 11727, versionName: '1.17.27', file: 'quyingphone-1.17.27.apk',
+      size: 1908669, force: false,
+      notes: '· 新增版本检测：启动自动检查，发现新版本弹窗提示\n· 「我的」页新增「检查更新」，可一键下载安装\n· 下载完成自动调起系统安装器，无需手动找文件',
+    },
+    tv: {
+      versionCode: 11727, versionName: '1.17.27', file: 'quyingtv-1.17.27.apk',
+      size: 1921115, force: false,
+      notes: '· 新增版本检测：开机自动检查，有新版摇控即可升级\n· 「我的」页新增「检查更新」入口\n· 弹窗针对遥控器焦点优化，下载完成自动调起安装',
+    },
+  };
+  const raw = String(ENV.APP_RELEASES || '').trim();
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return {
+      phone: { ...fallback.phone, ...(parsed.phone || {}) },
+      tv: { ...fallback.tv, ...(parsed.tv || {}) },
+    };
+  } catch {
+    return fallback;
+  }
+})();
+function appRelease(app) {
+  return APP_RELEASES[app === 'tv' ? 'tv' : 'phone'];
+}
 // Cloudflare Turnstile：后台登录人机验证。站点密钥与密钥都配置后才生效，
 // 未配置时完全跳过，不影响现有登录流程。
 const TURNSTILE_SITE_KEY = String(ENV.TURNSTILE_SITE_KEY || '').trim();
@@ -4364,6 +4395,32 @@ async function handleRequest(req, res) {
       hasDbEnv: Boolean(process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_URL_NON_POOLING || (process.env.PGHOST && process.env.PGUSER)),
       cacheTtl: { list: TTL.list, detail: TTL.detail, play: PLAY_URL_CACHE_TTL },
     }, { sMaxAge: 10, maxAge: 5 });
+    return;
+  }
+
+  // APP 版本检测：客户端启动/手动检查时拉取，返回最新安装包与更新说明。
+  // 线上可用 APP_RELEASES（JSON）整段覆盖，免改代码重新部署。
+  if (p === '/api/app/version') {
+    const app = (url.searchParams.get('app') || 'phone').toLowerCase() === 'tv' ? 'tv' : 'phone';
+    const latest = appRelease(app);
+    const current = Math.max(0, Number(url.searchParams.get('vc') || 0) || 0);
+    const dl = latest.file
+      ? (latest.file.startsWith('http') ? latest.file : `${base}/downloads/${latest.file}`)
+      : '';
+    sendJsonCacheable(res, 200, {
+      ok: true,
+      app,
+      latest: {
+        versionCode: latest.versionCode,
+        versionName: latest.versionName,
+        url: dl,
+        size: latest.size || 0,
+        notes: latest.notes || '',
+        force: Boolean(latest.force),
+      },
+      // 没有可用安装包时不提示升级，避免点了下载 404
+      update: Boolean(dl) && latest.versionCode > current,
+    }, { sMaxAge: 60, maxAge: 30 });
     return;
   }
 
