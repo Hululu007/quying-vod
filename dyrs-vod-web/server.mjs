@@ -119,14 +119,14 @@ const PUBLIC_URL = (ENV.PUBLIC_URL || '').replace(/\/+$/, '');
 const APP_RELEASES = (() => {
   const fallback = {
     phone: {
-      versionCode: 11727, versionName: '1.17.27', file: 'quyingphone-1.17.27.apk',
-      size: 1908669, force: false,
-      notes: '· 新增版本检测：启动自动检查，发现新版本弹窗提示\n· 「我的」页新增「检查更新」，可一键下载安装\n· 下载完成自动调起系统安装器，无需手动找文件',
+      versionCode: 11728, versionName: '1.17.28', file: 'quyingphone-1.17.28.apk',
+      size: 1908808, force: false,
+      notes: '· 详情页小窗播放画面完整居中，宽银幕电影不再贴顶裁切\n· 修复播放画面比例偏移，与直播小窗观感一致',
     },
     tv: {
-      versionCode: 11727, versionName: '1.17.27', file: 'quyingtv-1.17.27.apk',
-      size: 1921115, force: false,
-      notes: '· 新增版本检测：开机自动检查，有新版摇控即可升级\n· 「我的」页新增「检查更新」入口\n· 弹窗针对遥控器焦点优化，下载完成自动调起安装',
+      versionCode: 11728, versionName: '1.17.28', file: 'quyingtv-1.17.28.apk',
+      size: 1921582, force: false,
+      notes: '· 登录/注册页强制横屏，表单限宽居中\n· 扫码授权页横屏重排：左侧说明右侧二维码\n· 影视/直播详情与全屏播放统一锁定横屏',
     },
   };
   const raw = String(ENV.APP_RELEASES || '').trim();
