@@ -119,14 +119,14 @@ const PUBLIC_URL = (ENV.PUBLIC_URL || '').replace(/\/+$/, '');
 const APP_RELEASES = (() => {
   const fallback = {
     phone: {
-      versionCode: 11729, versionName: '1.17.29', file: 'quyingphone-1.17.29.apk',
-      size: 1908839, force: false,
-      notes: '· 修复页面跳转时先竖屏再转横屏的闪变\n· 方向改为清单声明，窗口绘制前即锁定，过渡全程稳定',
+      versionCode: 11730, versionName: '1.17.30', file: 'quyingphone-1.17.30.apk',
+      size: 1908813, force: false,
+      notes: '· 修复手机扫码取景页横屏问题，扫码界面改为竖屏\n· 取景方向由清单声明，打开即正向、无转向闪变',
     },
     tv: {
-      versionCode: 11729, versionName: '1.17.29', file: 'quyingtv-1.17.29.apk',
-      size: 1921607, force: false,
-      notes: '· 修复登录/扫码页跳转时先竖屏再转横屏的闪变\n· 全部页面方向改为清单声明，开机与跳转全程横屏\n· 扫码页保持左侧说明右侧二维码的大屏布局',
+      versionCode: 11730, versionName: '1.17.30', file: 'quyingtv-1.17.30.apk',
+      size: 1921664, force: false,
+      notes: '· 扫码取景页方向与整机横屏统一\n· 登录/扫码/详情/播放全程横屏，无转向闪变',
     },
   };
   const raw = String(ENV.APP_RELEASES || '').trim();
