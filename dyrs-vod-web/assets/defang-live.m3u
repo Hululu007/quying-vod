@@ -1199,3 +1199,5 @@ http://183.11.239.36:808/hls/18/index.m3u8
 http://stream2.jlntv.cn/tonghua1/sd/live.m3u8
 #EXTINF:-1 group-title="地方",定襄综合
 http://lbyzztfe.live.sxmty.com/live/hls/645ff4c60e0a49f0a203abbd73dd8be9/0720e665f10f48e98c9639f4f492fb4a-1.m3u8
+#EXTINF:-1 group-title="地方",亳州农村
+http://zbbf2.ahbztv.com/live/418.m3u8?zanhd
